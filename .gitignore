@@ -1,0 +1,17 @@
+# Dependencies (the app itself has none; kept out in case tooling adds some)
+node_modules/
+
+# Locally saved songs (user data, not source)
+songs/*
+!songs/.gitkeep
+
+# Exported audio
+*.wav
+*.mp3
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.env

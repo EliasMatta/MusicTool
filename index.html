@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>神脈 / GOD PULSE — Advanced Jungle Chiptune Music Tool</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23000'/%3E%3Crect x='2' y='2' width='12' height='12' fill='none' stroke='%23ff2612' stroke-width='2'/%3E%3Crect x='5' y='5' width='6' height='6' fill='%23ff2612'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="glow-on">
+    <div class="scanlines" aria-hidden="true"></div>
+    <svg id="bloom" width="0" height="0" aria-hidden="true" focusable="false">
+        <defs>
+            <filter id="bloom-filter" x="-10%" y="-10%" width="120%" height="120%">
+                <feGaussianBlur in="SourceGraphic" stdDeviation="2.2" result="blur"></feGaussianBlur>
+                <feMerge>
+                    <feMergeNode in="blur"></feMergeNode>
+                    <feMergeNode in="SourceGraphic"></feMergeNode>
+                </feMerge>
+            </filter>
+        </defs>
+    </svg>
+
+    <div id="app">
+        <header id="top-bar">
+            <div class="top-row1">
+                <div class="brand" title="神脈 / GOD PULSE">
+                    <div class="brand-kanji">神脈</div>
+                    <div class="brand-en">GOD PULSE</div>
+                </div>
+
+                <div class="vfd" aria-label="Elapsed time and bar">
+                    <div class="vfd-labels">
+                        <span class="vfd-l1">演奏時間 <b>ACTIVE TIME ELAPSED</b></span>
+                        <span class="vfd-bar">BAR <b id="bar-num">001</b></span>
+                    </div>
+                    <div class="vfd-clock" id="clock" role="timer" aria-live="off" aria-label="Elapsed time"></div>
+                </div>
+
+                <div class="transport">
+                    <button id="btn-play" class="tr-btn" title="Play / pause the song (Space)"><span class="tr-kanji">再生</span><span class="tr-en">PLAY</span></button>
+                    <button id="btn-stop" class="tr-btn stop" title="Stop playback (Space)"><span class="tr-kanji">停止</span><span class="tr-en">STOP</span><small>SPACE</small></button>
+                </div>
+
+                <div class="meta">
+                    <div class="meta-field m-tempo">
+                        <label for="tempo">TEMPO</label>
+                        <div class="tempo-wrap">
+                            <input type="number" id="tempo-num" min="60" max="240" step="1" value="170" aria-label="Tempo in BPM">
+                        </div>
+                        <input type="range" id="tempo" min="60" max="240" step="1" value="170" aria-label="Tempo slider">
+                    </div>
+                    <div class="meta-field m-swing">
+                        <label for="swing">SWING <span id="swing-val">15%</span></label>
+                        <input type="range" id="swing" min="0" max="1" step="0.01" value="0.15">
+                    </div>
+                    <div class="meta-field m-key">
+                        <label>KEY <span class="kanji-inline">調</span></label>
+                        <div class="key-selects">
+                            <select id="key-root" aria-label="Key root"></select>
+                            <select id="key-scale" aria-label="Key scale"></select>
+                        </div>
+                    </div>
+                    <div class="meta-field m-song">
+                        <label for="song-title">SONG <span class="kanji-inline">曲</span></label>
+                        <input type="text" id="song-title" maxlength="80" spellcheck="false" autocomplete="off" value="Still water">
+                    </div>
+                </div>
+                <div class="top-spacer"></div>
+            </div>
+
+            <div class="top-row2">
+                <div class="lamps">
+                    <span class="lamp-chip on" id="lamp-standby" title="STANDBY lights while the transport is stopped"><i class="lamp"></i>STANDBY</span>
+                    <span class="lamp-chip" id="lamp-limit" title="LIMIT lights when the master limiter is catching peaks"><i class="lamp"></i>LIMIT</span>
+                    <span class="top-hint" id="top-hint">SPACE play / stop · click a block to edit it below · drag from a socket to cable · wheel zooms</span>
+                </div>
+                <div class="top-actions">
+                    <div class="menu-wrap">
+                        <button class="btn-top" id="btn-starter" title="Load a starter song">STARTER <span class="caret">▾</span></button>
+                        <div id="starter-menu" class="drop-menu" hidden></div>
+                    </div>
+                    <button class="btn-top" id="btn-undo" title="Undo (Ctrl+Z)">UNDO</button>
+                    <button class="btn-top" id="btn-redo" title="Redo (Ctrl+Y)">REDO</button>
+                    <button class="btn-top" id="btn-open" title="Open a saved song or a song file">OPEN</button>
+                    <button class="btn-top" id="btn-save" title="Save this song">SAVE</button>
+                    <button class="btn-top lamp-btn" id="btn-midi" title="Toggle MIDI keyboard input"><i class="lamp"></i>MIDI</button>
+                    <button class="btn-top lamp-btn" id="btn-rec" title="Record notes into the selected sound"><i class="lamp"></i>REC</button>
+                    <button class="btn-top lamp-btn on" id="btn-glow" title="Toggle bloom and scanlines"><i class="lamp"></i>GLOW</button>
+                    <button class="btn-top solid" id="btn-export" title="Export a WAV file">EXPORT</button>
+                </div>
+            </div>
+        </header>
+
+        <aside id="sidebar" aria-label="Block list"></aside>
+
+        <main id="canvas-container">
+            <canvas id="patch-canvas"></canvas>
+            <div id="toast" role="status" aria-live="polite"></div>
+        </main>
+
+        <footer id="dock" aria-label="Timeline and editor"></footer>
+    </div>
+
+    <div id="modal-root" hidden></div>
+
+    <script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "music-tool",
+  "version": "1.0.0",
+  "description": "God Pulse / 神脈 Advanced Jungle Chiptune Music Tool",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "keywords": [
+    "chiptune",
+    "jungle",
+    "daw",
+    "music"
+  ],
+  "author": "",
+  "license": "ISC"
+}
