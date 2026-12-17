@@ -30,7 +30,16 @@ npm test
 - **Knobs & sockets** — drag a knob up/down to change it. Each knob has a
   diamond modulation socket (violet); drag from a modulator's diamond output
   into it. A knob takes one modulation cable. Modulation is added to the knob
-  position and clamped.
+  position and clamped, and while a modulator is wired the knob shows a violet
+  arc and bead riding to the live modulated value.
+- **Living canvas** — every block is animated even while stopped: headers pulse,
+  scanlines sweep the slabs, a slim rail under each block carries a patrolling
+  dash, screens scroll and faces (WIND lips, HEART, BUTTER, FLUTE / KAZOO /
+  HARMONICA) breathe and cycle on their own. Hits flare the block border and LED
+  and brighten its screen; cables carry travelling sparks. While playing, live
+  level fills the rails, mixer meters and rows glow with each channel, and every
+  knob driven by a modulator shows the modulation moving in violet. GLOW switches
+  the bloom/scanlines on and off — the animation keeps running either way.
 - **Cabling rules** — notes go into generators, sound (audio) goes into effects
   and the mixer, modulators only go into knobs. Loops, duplicate sockets and
   wrong kinds are refused with a short toast over the canvas (never a browser
@@ -49,14 +58,29 @@ npm test
   itself off with a message when you place an out-of-key note), WAVE table,
   BREAK pads, ARP / KEYS / CHORD, sound panels for every generator, plus the
   PARTS grid to switch generators on/off per section.
-- **Timeline** — sections with bars (1–8), pattern A–D (editing B–D copies A
-  first), FILL, SWEEP, and LOOP / SONG mode. LOOP repeats the selected section
-  and skips fills and sweeps; SONG plays from the selected section to the end
-  and stops, with fills and sweeps active. Parts are switched off at the
-  generator, so delay and reverb tails ring on.
+- **Timeline (how to read it)** — the dock strip is a song roadmap:
+  - **Top row** — one card per section, left to right (`→` arrows), with the
+    section number and name, bar count, and one cell per bar (white cell = bar
+    now sounding). Tags on each card show `PAT B/C/D` (alternate pattern),
+    `✦ FILL` (extra fill in the last beat), a sweep (`▲ FILTER IN`,
+    `▼ FILTER OUT`, etc.) and `OFF n` (how many parts are muted in that
+    section; hover for names). The **LOOP ↻ / SONG ▶** button switches mode:
+    LOOP repeats the selected section and skips fills/sweeps; SONG plays from
+    the selected section to the end and stops, with fills and sweeps active.
+    The readout beside it shows `PLAYING` with section, bar, beat and pattern,
+    or `STOPPED` with the selected section's length, pattern and sweep.
+    **+ SECTION** appends a section after the last card.
+  - **Edit row** — edits the selected section: `BARS −/+` (1–8), `PATTERN A–D`
+    (editing B–D copies A first), `FILL` toggle and `SWEEP` menu. **? HOW TO
+    READ** opens a plain-language guide over the canvas (Esc or click outside
+    closes it).
+  - **Key row** — always-visible legend of every card, cell and tag symbol.
+  - **Parts grid** — when no block is selected, shows each generator as a card
+    with ON/OFF for the current section and 16 pips for the steps it plays.
+    Parts are switched off at the generator, so delay and reverb tails ring on.
 - **Transport & top bar** — PLAY / STOP, TEMPO, SWING, KEY (root + scale),
   SONG name, 7-seg active-time clock with BAR readout, STANDBY / LIMIT lamps.
-  STARTER loads one of the five starter songs, UNDO / REDO step through
+  STARTER loads one of the ten starter songs, UNDO / REDO step through
   history, OPEN loads `songs/` or a local `.json`, SAVE writes to `songs/` or
   downloads, EXPORT renders a 16-bit stereo WAV. MIDI, REC and GLOW are
   remembered between visits.
@@ -66,6 +90,24 @@ npm test
   song, ends recording.
 - **MIDI** — the MIDI switch asks for Web MIDI permission (only when clicked)
   and then reconnects silently on later visits.
+
+## Starter songs (STARTER ▾)
+
+| # | Song | BPM | Key | What it is |
+| --- | --- | --- | --- | --- |
+| 1 | Jungle Anthem | 170 | D dorian | Classic jungle workout: breakbeat, acid bass, Wind → Flute, sweeps and fills. |
+| 2 | Cyber Chiptune | 140 | C major | Pulse lead, wave arps, bass and a piano roll through delay and drive. |
+| 3 | Ambient Voids | 65 | F dorian | Twin pads and rolls drifting through reverb and delay with Wind and LFO. |
+| 4 | 8-Bit Breakbeat | 160 | A minor | Roll-driven kick / snare / hat noise drums, synth, bass and wave arps. |
+| 5 | Neon Rain | 125 | D pentatonic | Arp → wave → delay, chords, pad through reverb, synth and a Heart modulator. |
+| 6 | Temple Of Rings | 102 | E phrygian | Ritual procession in five sections: break through drive, Acid bass, arp → wave → bitcrush → delay, roll → Wind → Harmonica, crackle and siren noise, sweeps and fills. |
+| 7 | Glass Orchard | 92 | B minor | Bell-like pad GLASS, arp → wave → filter → delay, roll → Wind → Kazoo, roll → 808 bass, kick and hat in six sections. |
+| 8 | Clockwork Bazaar | 148 | G harmonic minor | Mechanical zap / crush percussion, pulse lead through delay, FM bass steps, six sections with fills and sweeps. |
+| 9 | Dub Sirens | 76 | C chromatic | Dub sub-bass, off-beat chords through delay + reverb, roll → Wind → Harmonica, siren and crackle noise in six sections. |
+| 10 | Pocket Galaxy | 118 | A major | Bright space chiptune: roll → Wind → Kazoo → bitcrush → delay, growl bass steps, synth, snare through drive, six sections. |
+
+Every starter song round-trips through `cleanPatch` unchanged and each uses
+its own arrangement, patterns B–D, fills and sweeps.
 
 ## Keyboard shortcuts
 
@@ -86,7 +128,7 @@ npm test
 | --- | --- |
 | `index.html`, `style.css` | App shell and VFD styling (glow, scanlines, bloom). |
 | `js/blocks.js` | Block definitions, scales, sounds, cable rules, `cleanPatch`. |
-| `js/patches.js` | The five starter songs. |
+| `js/patches.js` | The ten starter songs. |
 | `js/arrange.js` | Pattern resolution, note generation, parts grid. |
 | `js/engine.js` | Web Audio synth graph, voices, sequencer, live player, offline WAV render. |
 | `js/audio.js` | Live audio service wrapper (play/stop/preview, UI state, meters). |

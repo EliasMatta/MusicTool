@@ -1171,7 +1171,7 @@ export function stepDuration(bpm, swing, global16) {
     return base * (global16 % 2 === 0 ? 1 + sw : 1 - sw);
 }
 
-function evalModulator(node, time, global16, sec) {
+export function evalModulator(node, time, global16, sec) {
     const p = node.params || {};
     const depth = clamp(p.depth ?? 0.5, 0, 1);
     switch (node.type) {

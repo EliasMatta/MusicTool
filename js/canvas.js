@@ -5,7 +5,8 @@ import { BLOCKS, CATEGORY_COLOR, clamp, defaultData, nodeId, freeChannel, cableP
 import { drawBlockScreen, COLORS } from './screens.js';
 import { drawFace } from './faces.js';
 import { cablePoints, distToCable } from './route.js';
-import { patternOf } from './arrange.js';
+import { patternOf, noteEventsAt, autoNotes, genNotesAt, upstreamNoteSources } from './arrange.js';
+import { evalModulator } from './engine.js';
 import { audio } from './audio.js';
 
 const PALETTE = { red: COLORS.red, amber: COLORS.amber, green: COLORS.green, violet: COLORS.violet, white: COLORS.white };
@@ -20,6 +21,16 @@ const KNOB_SWEEP = (270 * Math.PI) / 180;
 function hexA(hex, a) {
     const n = parseInt(hex.slice(1), 16);
     return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+// Blend two #rrggbb colours; f = 0 returns a, f = 1 returns b.
+function mixHex(a, b, f) {
+    const na = parseInt(a.slice(1), 16), nb = parseInt(b.slice(1), 16);
+    const ar = (na >> 16) & 255, ag = (na >> 8) & 255, ab = na & 255;
+    const br = (nb >> 16) & 255, bg = (nb >> 8) & 255, bb = nb & 255;
+    const k = clamp(f, 0, 1);
+    const r = Math.round(ar + (br - ar) * k), g = Math.round(ag + (bg - ag) * k), bl = Math.round(ab + (bb - ab) * k);
+    return `rgb(${r},${g},${bl})`;
 }
 
 function signalColor(node) {
@@ -191,6 +202,9 @@ class PatchCanvas {
         this.lastDraw = 0;
         this.dirty = true;
         this.report = { channels: new Array(8).fill(0), master: 0, limit: false };
+        this.flashes = new Map();   // node id -> { t, a } transient hit pulse
+        this.phases = new Map();    // node id -> stable 0..1 idle phase
+        this.frame = { t: 0, playing: false, curSec: null, curSecIdx: 0, curStep: 0, channelOf: new Map(), global16: 0 };
 
         this.resize();
         window.addEventListener('resize', () => { this.resize(); });
@@ -201,11 +215,12 @@ class PatchCanvas {
         store.on('select', () => this.markDirty());
         store.on('preview', () => this.markDirty());
         store.on('fit', () => { this.fit(); });
+        store.on('step', (ev) => this.onStep(ev));
         audio.onReport((r) => { this.report = r; });
 
         const loop = (ts) => {
             this.time = ts / 1000;
-            if (this.dirty || ts - this.lastDraw > 50) {
+            if (this.dirty || ts - this.lastDraw > 32) {
                 this.lastDraw = ts;
                 this.dirty = false;
                 this.draw();
@@ -216,6 +231,155 @@ class PatchCanvas {
     }
 
     markDirty() { this.dirty = true; }
+
+    phaseOf(id) {
+        let p = this.phases.get(id);
+        if (p === undefined) {
+            let h = 2166136261;
+            for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
+            p = (h >>> 0) % 1000 / 1000;
+            this.phases.set(id, p);
+        }
+        return p;
+    }
+
+    addFlash(id, a) {
+        const prev = this.flashes.get(id);
+        if (prev && prev.t === this.time) {
+            if (a > prev.a) prev.a = a;
+            return;
+        }
+        this.flashes.set(id, { t: this.time, a: Math.min(1, a) });
+    }
+
+    actOf(id, t) {
+        const f = this.flashes.get(id);
+        if (!f) return 0;
+        const dt = t - f.t;
+        if (dt < 0) return f.a;
+        if (dt > 1.8) return 0;
+        return f.a * Math.exp(-dt * 4.4);
+    }
+
+    // On every 16th: find which note blocks and generators fire, then pass a
+    // hit pulse downstream through effects to the mixer so cables and blocks light up.
+    onStep(ev) {
+        const song = store.song;
+        const sec = song.sections[ev.sectionIdx];
+        if (!sec) return;
+        const now = this.time;
+        for (const [id, f] of this.flashes) if (now - f.t > 2.4) this.flashes.delete(id);
+        const off = new Set(sec.off || []);
+        const secCtx = { ...sec, fill: !!(song.playSong && sec.fill), _key: song.key };
+        const byId = new Map(song.nodes.map(n => [n.id, n]));
+        const fired = new Map();
+
+        const feedsLive = (startId) => {
+            const seen = new Set([startId]);
+            const stack = [startId];
+            while (stack.length) {
+                const id = stack.pop();
+                for (const w of song.wires) {
+                    if (w.from !== id || (w.port && w.port.startsWith('p:'))) continue;
+                    const to = byId.get(w.to);
+                    const def = to && BLOCKS[to.type];
+                    if (!def) continue;
+                    if (def.category === 'generator') {
+                        if (!off.has(to.id)) return true;
+                    } else if (def.category === 'notes' && !seen.has(to.id)) {
+                        seen.add(to.id);
+                        stack.push(to.id);
+                    }
+                }
+            }
+            return false;
+        };
+
+        for (const node of song.nodes) {
+            const def = BLOCKS[node.type];
+            if (!def) continue;
+            if (def.category === 'notes') {
+                if (!feedsLive(node.id)) continue;
+                let evs = [];
+                try { evs = noteEventsAt(song, node, sec.pat, ev.step, secCtx) || []; } catch (e) { evs = []; }
+                if (evs.length) { fired.set(node.id, 0.85); this.addFlash(node.id, 0.85); }
+            } else if (def.category === 'generator' && !def.blown) {
+                if (off.has(node.id)) continue;
+                let notes = [];
+                try { notes = genNotesAt(song, node, secCtx, ev.step) || []; } catch (e) { notes = []; }
+                if (notes.length) { fired.set(node.id, 1); this.addFlash(node.id, 1); }
+            }
+        }
+        for (const node of song.nodes) {
+            const def = BLOCKS[node.type];
+            if (!def || !def.blown || off.has(node.id)) continue;
+            let notes = [];
+            const up = upstreamNoteSources(song, node.id);
+            if (up.length) {
+                for (const src of up) {
+                    try { notes.push(...(noteEventsAt(song, src, sec.pat, ev.step, secCtx) || [])); } catch (e) { /* skip */ }
+                }
+            } else {
+                notes = autoNotes(node, ev.step, secCtx) || [];
+            }
+            if (notes.length) { fired.set(node.id, 1); this.addFlash(node.id, 1); }
+        }
+
+        // downstream effects and the mixer
+        let frontier = new Map(fired);
+        for (let depth = 0; depth < 10 && frontier.size; depth++) {
+            const next = new Map();
+            for (const w of song.wires) {
+                if (w.port && w.port.startsWith('p:')) continue;
+                if (!frontier.has(w.from)) continue;
+                const to = byId.get(w.to);
+                const def = to && BLOCKS[to.type];
+                if (!def) continue;
+                const a = frontier.get(w.from) * 0.9;
+                if (a < 0.1) continue;
+                const prev = fired.get(to.id) || 0;
+                if (a > prev) {
+                    fired.set(to.id, a);
+                    next.set(to.id, a);
+                    this.addFlash(to.id, a);
+                } else if (a > 0.22 && (next.get(to.id) || 0) < a) {
+                    next.set(to.id, a);
+                }
+            }
+            frontier = next;
+        }
+
+        // modulators tick on the 16th grid too
+        for (const node of song.nodes) {
+            if (BLOCKS[node.type]?.category === 'modulator') this.addFlash(node.id, 0.4);
+        }
+    }
+
+    // Which mixer channel each block ends up in (follows audio cables forward).
+    channelMap(song) {
+        const map = new Map();
+        const byId = new Map(song.nodes.map(n => [n.id, n]));
+        for (const node of song.nodes) {
+            if (node.type === 'out') continue;
+            let cur = node.id;
+            const seen = new Set([cur]);
+            for (let g = 0; g < 20; g++) {
+                const w = song.wires.find(x => x.from === cur && !(x.port && x.port.startsWith('p:')));
+                if (!w) break;
+                const to = byId.get(w.to);
+                if (!to) break;
+                if (to.type === 'out') {
+                    const m = /^ch([1-8])$/.exec(w.port || '');
+                    if (m) map.set(node.id, parseInt(m[1], 10) - 1);
+                    break;
+                }
+                if (seen.has(to.id)) break;
+                seen.add(to.id);
+                cur = to.id;
+            }
+        }
+        return map;
+    }
 
     resize() {
         const container = document.getElementById('canvas-container');
@@ -833,9 +997,15 @@ class PatchCanvas {
         const layouts = new Map();
         for (const n of song.nodes) layouts.set(n.id, layoutOf(n, song));
 
-        const curSecIdx = audio.uiState.sectionIdx;
+        const curSecIdx = playing ? clamp(audio.uiState.sectionIdx ?? song.at ?? 0, 0, song.sections.length - 1) : clamp(song.at ?? 0, 0, song.sections.length - 1);
         const curSec = song.sections[curSecIdx];
-        const curStep = audio.uiState.step16 || 0;
+        const curStep = playing ? (audio.uiState.step16 || 0) : 0;
+        const global16 = playing ? song.sections.slice(0, curSecIdx).reduce((a, s) => a + (s.bars || 0) * 16, 0) + curStep : 0;
+        const channelOf = this.channelMap(song);
+        const frame = this.frame;
+        frame.t = t; frame.playing = playing; frame.curSec = curSec; frame.curSecIdx = curSecIdx;
+        frame.curStep = curStep; frame.global16 = global16; frame.channelOf = channelOf;
+        frame.levelOf = (id) => { const ch = channelOf.get(id); return ch == null ? 0 : clamp(this.report.channels?.[ch] || 0, 0, 1); };
 
         // wires behind blocks
         song.wires.forEach((w, i) => {
@@ -844,37 +1014,50 @@ class PatchCanvas {
             const selected = store.selectedWire === i;
             const col = PALETTE[ends.kind] || COLORS.green;
             const pts = cablePoints(ends.a.x, ends.a.y, ends.b.x, ends.b.y);
-            const d = roundedPath(pts);
-            const path = new Path2D(d);
+            const path = new Path2D(roundedPath(pts));
+            const srcAct = this.actOf(w.from, t);
+            const idleP = 0.5 + 0.5 * Math.sin(t * 2 + i * 0.7);
             ctx.save();
-            if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = selected ? 12 : 7; }
+            if (glowOn) { ctx.shadowColor = srcAct > 0.25 ? COLORS.white : col; ctx.shadowBlur = selected ? 12 : 6 + srcAct * 10 + idleP * 2; }
             ctx.lineCap = 'round'; ctx.lineJoin = 'round';
             // soft sheath
-            ctx.strokeStyle = hexA(col, selected ? 0.4 : 0.14);
-            ctx.lineWidth = selected ? 8 : 6;
+            ctx.strokeStyle = hexA(col, selected ? 0.4 : 0.14 + srcAct * 0.16);
+            ctx.lineWidth = selected ? 8 : 6 + srcAct * 1.5;
             ctx.stroke(path);
-            ctx.strokeStyle = selected ? COLORS.white : col;
-            ctx.lineWidth = selected ? 2.6 : 1.7;
+            ctx.strokeStyle = selected ? COLORS.white : mixHex(col, COLORS.white, srcAct * 0.55);
+            ctx.lineWidth = (selected ? 2.6 : 1.7) + srcAct * 0.8;
             ctx.stroke(path);
             ctx.restore();
 
-            // signal flow sparks
-            if (playing) {
-                const total = polylineLength(pts);
-                if (total > 4) {
-                    for (let k = 0; k < 2; k++) {
-                        const f = ((t * 0.55 + k * 0.5 + i * 0.17) % 1);
-                        const p = pointOnPolyline(pts, f * total);
-                        ctx.fillStyle = COLORS.white;
-                        ctx.globalAlpha = 0.85;
-                        ctx.fillRect(p.x - 1.6, p.y - 1.6, 3.2, 3.2);
-                        ctx.globalAlpha = 1;
-                    }
+            // flowing dashes + signal sparks: always drifting, faster and brighter while playing
+            const total = polylineLength(pts);
+            if (total > 10) {
+                ctx.save();
+                ctx.setLineDash([4, 9]);
+                ctx.lineDashOffset = -t * (playing ? 36 + srcAct * 30 : 11) - i * 5;
+                ctx.strokeStyle = hexA(playing ? COLORS.white : col, playing ? 0.25 + srcAct * 0.4 : 0.22);
+                ctx.lineWidth = 1.5;
+                if (glowOn && playing && srcAct > 0.2) { ctx.shadowColor = col; ctx.shadowBlur = 5; }
+                ctx.stroke(path);
+                ctx.restore();
+
+                const nSp = playing ? 3 : 1;
+                const spSpeed = playing ? 0.34 + srcAct * 0.9 : 0.11;
+                for (let k = 0; k < nSp; k++) {
+                    const f = (((t * spSpeed + k / nSp + i * 0.137) % 1) + 1) % 1;
+                    const p = pointOnPolyline(pts, f * total);
+                    const size = playing ? 2.6 + srcAct * 2.2 + (k === 0 ? 0.8 : 0) : 2.2;
+                    ctx.save();
+                    ctx.fillStyle = playing && (srcAct > 0.15 || k === 0) ? COLORS.white : col;
+                    ctx.globalAlpha = playing ? 0.45 + 0.55 * Math.max(srcAct, k === 0 ? 0.45 : 0) : 0.32;
+                    if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = playing ? 5 + srcAct * 8 : 3; }
+                    ctx.fillRect(p.x - size / 2, p.y - size / 2, size, size);
+                    ctx.restore();
                 }
             }
             // cable end dots
-            ctx.fillStyle = selected ? COLORS.white : col;
-            ctx.beginPath(); ctx.arc(ends.b.x, ends.b.y, 2.4, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = selected ? COLORS.white : mixHex(col, COLORS.white, srcAct * 0.6);
+            ctx.beginPath(); ctx.arc(ends.b.x, ends.b.y, 2.4 + srcAct * 1.4, 0, Math.PI * 2); ctx.fill();
         });
 
         // nodes
@@ -955,6 +1138,13 @@ class PatchCanvas {
         const hovered = this.hover?.type === 'node' && this.hover.nodeId === node.id;
         const dragMode = this.dragWire;
 
+        const frame = this.frame;
+        const live = playing && !!curSec && !(curSec.off || []).includes(node.id);
+        const act = clamp(this.actOf(node.id, t), 0, 1);
+        const idle = 0.5 + 0.5 * Math.sin(t * 1.9 + this.phaseOf(node.id) * 6.283);
+        const lvl = live ? frame.levelOf(node.id) : 0;
+        const energy = clamp(live ? 0.32 + 0.4 * lvl + 0.5 * act : 0.16 + 0.16 * idle, 0, 1);
+        const heat = clamp(Math.max(act, live ? 0.22 + 0.35 * lvl + 0.12 * idle : 0.05 * idle), 0, 1);
         if (L.isMixer) { this.drawMixer(ctx, node, L, curSec, curSecIdx, curStep, t, glowOn, playing); return; }
 
         // ---- body slab
@@ -963,21 +1153,46 @@ class PatchCanvas {
         ctx.beginPath();
         chamferPath(ctx, x, y, w, h, 12);
         ctx.fillStyle = fill;
-        if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = selected ? 18 : 8; }
+        if (glowOn) { ctx.shadowColor = mixHex(col, COLORS.white, act * 0.6); ctx.shadowBlur = selected ? 18 : 7 + idle * 4 + act * 14 + (live ? 5 : 0); }
         ctx.fill();
+        ctx.save();
+        ctx.clip();
+        // sweeping scanline + hit wash inside the slab (keeps idle blocks alive)
+        const scanPos = ((t * (live ? 0.5 : 0.26) + this.phaseOf(node.id)) % 1);
+        const scanY = y + scanPos * h;
+        const gr = ctx.createLinearGradient(0, scanY - 26, 0, scanY + 4);
+        gr.addColorStop(0, 'rgba(255,255,255,0)');
+        gr.addColorStop(0.85, hexA(col, 0.07 + 0.12 * heat));
+        gr.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = gr;
+        ctx.fillRect(x, scanY - 26, w, 30);
+        if (act > 0.02) {
+            ctx.fillStyle = hexA(COLORS.white, act * 0.08);
+            ctx.fillRect(x, y, w, h);
+        }
+        ctx.restore();
         ctx.restore();
         // inner top sheen line
         ctx.strokeStyle = 'rgba(255,255,255,0.05)';
         ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(x + 12, y + 1.5); ctx.lineTo(x + w - 12, y + 1.5); ctx.stroke();
 
-        // border
+        // outer halo ring: breathes while idle, flares on hits
+        ctx.save();
+        ctx.beginPath(); chamferPath(ctx, x - 3.5, y - 3.5, w + 7, h + 7, 14);
+        ctx.strokeStyle = act > 0.12 ? hexA(COLORS.white, 0.12 + 0.55 * act) : hexA(col, 0.1 + 0.16 * idle + (live ? 0.18 : 0));
+        ctx.lineWidth = 1 + act * 2.2;
+        if (glowOn) { ctx.shadowColor = act > 0.3 ? COLORS.white : col; ctx.shadowBlur = 6 + idle * 5 + act * 16; }
+        ctx.stroke();
+        ctx.restore();
+
+        // border: brightens with activity and leans toward warm white on hits
         ctx.save();
         ctx.beginPath();
         chamferPath(ctx, x, y, w, h, 12);
-        ctx.strokeStyle = selected ? COLORS.white : col;
-        ctx.lineWidth = selected ? 2.4 : 2;
-        if (glowOn) { ctx.shadowColor = selected ? COLORS.white : col; ctx.shadowBlur = selected ? 12 : 6; }
+        ctx.strokeStyle = selected ? COLORS.white : mixHex(col, COLORS.white, clamp(act * 0.8 + (live ? 0.08 + 0.1 * idle : 0.04 * idle), 0, 1));
+        ctx.lineWidth = selected ? 2.4 : 2 + act * 1.2 + (live ? 0.4 * idle : 0.15 * idle);
+        if (glowOn) { ctx.shadowColor = selected ? COLORS.white : (act > 0.25 ? COLORS.white : col); ctx.shadowBlur = (selected ? 12 : 6) + idle * 4 + act * 16 + (live ? 4 : 0); }
         ctx.stroke();
         ctx.restore();
         if (hovered && !selected) {
@@ -993,8 +1208,19 @@ class PatchCanvas {
         const tw = ctx.measureText(title).width;
         ctx.fillStyle = fill;
         ctx.fillRect(x + 9, y - 3, tw + 12, 26);
-        ctx.fillStyle = col;
-        if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = 6; }
+        // header LED: slow pulse idle, flare on hits and live level
+        const ledX = x + 14 + tw + 8, ledY = y + 11;
+        const ledA = clamp(0.25 + 0.45 * idle + act * 0.9 + (live ? 0.35 * energy : 0), 0, 1);
+        ctx.save();
+        if (glowOn) { ctx.shadowColor = act > 0.2 ? COLORS.white : col; ctx.shadowBlur = 4 + act * 12 + (live ? 4 : 0); }
+        ctx.fillStyle = act > 0.25 ? hexA(COLORS.white, ledA) : hexA(col, ledA);
+        ctx.fillRect(ledX, ledY, 6, 6);
+        ctx.strokeStyle = hexA(col, 0.7);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(ledX - 2.5, ledY - 2.5, 11, 11);
+        ctx.restore();
+        ctx.fillStyle = mixHex(col, COLORS.white, act * 0.6);
+        if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = 6 + act * 8; }
         ctx.textBaseline = 'alphabetic';
         ctx.textAlign = 'left';
         ctx.fillText(title, x + 14, y + 20);
@@ -1005,10 +1231,11 @@ class PatchCanvas {
         const sx = x + w - stampW - 8, sy = y + 5;
         ctx.fillStyle = 'rgba(0,0,0,0.35)';
         ctx.fillRect(sx, sy, stampW, stampH);
-        ctx.strokeStyle = hexA(col, 0.85);
+        if (act > 0.03) { ctx.fillStyle = hexA(COLORS.white, act * 0.18); ctx.fillRect(sx, sy, stampW, stampH); }
+        ctx.strokeStyle = hexA(mixHex(col, COLORS.white, act * 0.5), 0.85);
         ctx.lineWidth = 1.2;
         ctx.strokeRect(sx + 0.5, sy + 0.5, stampW - 1, stampH - 1);
-        ctx.fillStyle = col;
+        ctx.fillStyle = mixHex(col, COLORS.white, act * 0.5);
         ctx.font = `600 12px ${FONT_KANJI}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -1017,19 +1244,25 @@ class PatchCanvas {
         ctx.textBaseline = 'alphabetic';
 
         // ---- screen or face
-        const playState = this.screenState(node, curSec, curSecIdx, curStep, playing);
+        const playState = this.screenState(node, curSec, curSecIdx, curStep, live);
         if (L.screen) {
             ctx.save();
             ctx.translate(x + L.screen.x, y + L.screen.y);
-            drawBlockScreen(ctx, node, L.screen.w, L.screen.h, { ...playState, color: col, time: t, glow: glowOn });
+            drawBlockScreen(ctx, node, L.screen.w, L.screen.h, { ...playState, color: col, time: t, glow: glowOn, live, activity: act, energy });
+            if (act > 0.05) {
+                ctx.strokeStyle = hexA(COLORS.white, act * 0.55);
+                ctx.lineWidth = 1;
+                if (glowOn) { ctx.shadowColor = COLORS.white; ctx.shadowBlur = 8; }
+                ctx.strokeRect(-0.5, -0.5, L.screen.w + 1, L.screen.h + 1);
+                ctx.shadowBlur = 0;
+            }
             ctx.restore();
         }
         if (L.face) {
             ctx.save();
             ctx.translate(x, y);
             drawFace(ctx, node, L.face.x, L.face.y, L.face.w, L.face.h, {
-                time: t, glow: glowOn, playing: playing && this.isNodeAudible(node, curSec, curSecIdx),
-                level: (this.report.master || 0.3)
+                time: t, glow: glowOn, playing: live, live, level: live ? Math.max(0.25, lvl) : 0.3, activity: act
             });
             ctx.restore();
         }
@@ -1040,11 +1273,16 @@ class PatchCanvas {
             chamferPath(ctx, x + L.panel.x, y + L.panel.y, L.panel.w, L.panel.h, 12, true);
             ctx.fillStyle = 'rgba(0,0,0,0.35)';
             ctx.fill();
-            ctx.strokeStyle = hexA(col, 0.65);
+            ctx.strokeStyle = hexA(mixHex(col, COLORS.white, act * 0.4), 0.65);
             ctx.lineWidth = 1.2;
             ctx.stroke();
             ctx.restore();
         }
+
+        // ---- signal rail along the bottom: idle chase pip + live level meter
+        this.drawSignalRail(ctx, x + 12, y + h - 6.5, w - 24, col, {
+            live, act, idle, level: lvl, energy, time: t, glow: glowOn, phase: this.phaseOf(node.id)
+        });
 
         // ---- toggles (Lock to key)
         for (const tg of L.toggles) {
@@ -1096,10 +1334,13 @@ class PatchCanvas {
                 modOk = cableProblem(store.song, dragMode.from, node.id, 'p:' + k.name) === null;
             }
             const active = this.hoverKnob && this.hoverKnob.nodeId === node.id && this.hoverKnob.name === k.name;
+            const g16 = playing ? frame.global16 : Math.floor(t * clamp(store.song.bpm || 72, 30, 320) / 15);
+            const modVal = this.modValueFor(node.id, k.name, t, playing, curSec, g16);
             this.drawKnob(ctx, x + k.cx, y + k.cy, k.r, (val - k.def.min) / (k.def.max - k.def.min), col, {
                 label: labelOf(k.name, k.def),
                 valueText: active ? formatValue(k.def, val) : null,
                 mod: { connected: connectedMod, candidate: modCandidate, ok: modOk },
+                modVal,
                 glow: glowOn,
                 active
             });
@@ -1115,6 +1356,52 @@ class PatchCanvas {
             }
             this.drawSocket(ctx, x + s.dx, y + s.dy, s.kind, col, 'in', glowOn, candidate, ok);
         }
+    }
+
+    // Live sum of every modulator wired to a knob (in knob-position units), or null.
+    modValueFor(nodeId, paramName, t, playing, curSec, global16) {
+        const song = store.song;
+        let sum = 0, any = false;
+        for (const w of song.wires) {
+            if (w.to !== nodeId || w.port !== 'p:' + paramName) continue;
+            const src = song.nodes.find(n => n.id === w.from);
+            if (!src || BLOCKS[src.type]?.category !== 'modulator') continue;
+            any = true;
+            try { sum += evalModulator(src, t, global16, curSec); } catch (e) { /* skip */ }
+        }
+        return any ? clamp(sum, -1, 1) : null;
+    }
+
+    // Slim rail under a block: patrolling idle dash, live level fill and peak pip.
+    drawSignalRail(ctx, x, y, w, col, o) {
+        const { live, act, idle, level, energy, time, glow, phase } = o;
+        ctx.save();
+        // baseline
+        ctx.fillStyle = hexA(col, 0.2);
+        ctx.fillRect(x, y - 0.6, w, 1.2);
+        // patrolling dash
+        const span = Math.max(10, w * (live ? 0.36 : 0.22));
+        const travel = w - span;
+        const u = ((time * (live ? 0.62 : 0.24) + phase) % 1);
+        const sx = x + u * travel;
+        const gr = ctx.createLinearGradient(sx, 0, sx + span, 0);
+        gr.addColorStop(0, hexA(col, 0));
+        gr.addColorStop(0.5, hexA(mixHex(col, COLORS.white, 0.25 + 0.55 * act), 0.5 + 0.35 * idle + 0.15 * act));
+        gr.addColorStop(1, hexA(col, 0));
+        ctx.fillStyle = gr;
+        ctx.fillRect(sx, y - 1.4, span, 2.6);
+        // live level fill growing from the left
+        const lv = clamp(live ? Math.max(level * 1.25, act * 0.8, energy * 0.32) : act * 0.75, 0, 1);
+        if (lv > 0.015) {
+            const ww = w * lv;
+            ctx.fillStyle = mixHex(col, COLORS.white, clamp(act * 0.6 + (live ? 0.15 : 0), 0, 1));
+            if (glow) { ctx.shadowColor = act > 0.3 ? COLORS.white : col; ctx.shadowBlur = 4 + act * 10; }
+            ctx.fillRect(x, y - 1.1, ww, 2.2);
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = COLORS.white;
+            ctx.fillRect(x + Math.min(w - 2, ww) - 1, y - 2.6, 2, 5.2);
+        }
+        ctx.restore();
     }
 
     screenState(node, curSec, curSecIdx, curStep, playing) {
@@ -1160,6 +1447,26 @@ class PatchCanvas {
             ctx.strokeStyle = col;
             ctx.lineWidth = opts.active ? 3.2 : 2.6;
             ctx.beginPath(); ctx.arc(cx, cy, r, KNOB_START, KNOB_START + KNOB_SWEEP * norm); ctx.stroke();
+            ctx.shadowBlur = 0;
+        }
+        // modulated position: violet arc from the knob setting to the live modulated value
+        if (opts.modVal != null) {
+            const mNorm = clamp(norm + opts.modVal, 0, 1);
+            const a0 = KNOB_START + KNOB_SWEEP * Math.min(norm, mNorm);
+            const a1 = KNOB_START + KNOB_SWEEP * Math.max(norm, mNorm);
+            if (a1 - a0 > 0.012) {
+                ctx.strokeStyle = COLORS.violet;
+                ctx.lineWidth = 2.8;
+                if (glow) { ctx.shadowColor = COLORS.violet; ctx.shadowBlur = 8; }
+                ctx.beginPath(); ctx.arc(cx, cy, r, a0, a1); ctx.stroke();
+                ctx.shadowBlur = 0;
+            }
+            // violet modulator bead riding the rim
+            const ma = KNOB_START + KNOB_SWEEP * mNorm;
+            const bx = cx + Math.cos(ma) * (r + 1.2), by = cy + Math.sin(ma) * (r + 1.2);
+            ctx.fillStyle = COLORS.violet;
+            if (glow) { ctx.shadowColor = COLORS.violet; ctx.shadowBlur = 7; }
+            ctx.beginPath(); ctx.arc(bx, by, 2.4, 0, Math.PI * 2); ctx.fill();
             ctx.shadowBlur = 0;
         }
         // inner dim dashed ring
@@ -1250,18 +1557,30 @@ class PatchCanvas {
         const selected = store.selectedNodeId === node.id;
         const channels = node.data?.channels || [];
         const anySolo = channels.some(c => c.solo);
+        const masterLvl = playing ? clamp(this.report.master || 0, 0, 1) : 0;
+        const idleP = 0.5 + 0.5 * Math.sin(t * 1.8);
+        const heat = clamp((playing ? 0.25 + 0.4 * idleP + 0.45 * masterLvl : 0.12 * idleP), 0, 1);
 
         // body
         ctx.save();
         ctx.beginPath(); chamferPath(ctx, x, y, w, h, 14);
         ctx.fillStyle = '#0d0302';
-        if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = selected ? 20 : 10; }
+        if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = selected ? 20 : 10 + heat * 8; }
         ctx.fill();
+        ctx.restore();
+        // outer halo breathes, flares with master level
+        ctx.save();
+        ctx.beginPath(); chamferPath(ctx, x - 3.5, y - 3.5, w + 7, h + 7, 16);
+        ctx.strokeStyle = hexA(mixHex(col, COLORS.white, masterLvl * 0.35), 0.12 + 0.12 * idleP + 0.34 * masterLvl);
+        ctx.lineWidth = 1 + masterLvl * 1.4;
+        if (glowOn) { ctx.shadowColor = masterLvl > 0.25 ? COLORS.white : col; ctx.shadowBlur = 6 + idleP * 5 + masterLvl * 14; }
+        ctx.stroke();
         ctx.restore();
         ctx.save();
         ctx.beginPath(); chamferPath(ctx, x, y, w, h, 14);
-        ctx.strokeStyle = selected ? COLORS.white : col; ctx.lineWidth = selected ? 2.4 : 2;
-        if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = 7; }
+        ctx.strokeStyle = selected ? COLORS.white : mixHex(col, COLORS.white, masterLvl * 0.4);
+        ctx.lineWidth = selected ? 2.4 : 2;
+        if (glowOn) { ctx.shadowColor = masterLvl > 0.25 ? COLORS.white : col; ctx.shadowBlur = (selected ? 12 : 6) + heat * 8; }
         ctx.stroke();
         ctx.restore();
 
@@ -1270,8 +1589,20 @@ class PatchCanvas {
         ctx.beginPath();
         ctx.moveTo(x + 1, y + 1); ctx.lineTo(x + w - 1, y + 1); ctx.lineTo(x + w - 1, y + 44); ctx.lineTo(x + 1, y + 44); ctx.closePath();
         ctx.fillStyle = col;
-        if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = 12; }
+        if (glowOn) { ctx.shadowColor = col; ctx.shadowBlur = 12 + masterLvl * 8; }
         ctx.fill();
+        ctx.restore();
+        // moving shimmer sweeping across the red header
+        ctx.save();
+        ctx.beginPath(); ctx.rect(x, y, w, 44); ctx.clip();
+        const sweepW = 120;
+        const shx = x - sweepW + ((t * (playing ? 170 : 52) + (this.phaseOf(node.id) * 400)) % (w + sweepW * 2));
+        const sg = ctx.createLinearGradient(shx - sweepW / 2, y, shx + sweepW / 2, y + 34);
+        sg.addColorStop(0, 'rgba(255,243,234,0)');
+        sg.addColorStop(0.5, `rgba(255,243,234,${(0.09 + 0.13 * masterLvl + 0.04 * idleP).toFixed(3)})`);
+        sg.addColorStop(1, 'rgba(255,243,234,0)');
+        ctx.fillStyle = sg;
+        ctx.fillRect(shx - sweepW / 2, y, sweepW, 44);
         ctx.restore();
         ctx.fillStyle = '#120202';
         ctx.font = `700 26px ${FONT_COND}`;
@@ -1283,9 +1614,11 @@ class PatchCanvas {
         // master knob in header
         const mk = L.knobs[0];
         const mval = node.params.master;
+        const mg16 = playing ? (this.frame.global16 || 0) : Math.floor(t * clamp(store.song.bpm || 72, 30, 320) / 15);
         this.drawKnob(ctx, x + mk.cx, y + mk.cy, mk.r, (mval - mk.def.min) / (mk.def.max - mk.def.min), '#2a0503', {
             label: 'MASTER', valueText: (this.hoverKnob?.nodeId === node.id && this.hoverKnob?.name === 'master') ? formatValue(mk.def, mval) : null,
-            mod: null, glow: false, active: this.hoverKnob?.nodeId === node.id && this.hoverKnob?.name === 'master'
+            mod: null, modVal: this.modValueFor(node.id, 'master', t, playing, curSec, mg16), glow: glowOn,
+            active: this.hoverKnob?.nodeId === node.id && this.hoverKnob?.name === 'master'
         });
         // repaint label dark styling: knob drawn in dark red on red slab (like engraved)
 
@@ -1295,10 +1628,18 @@ class PatchCanvas {
             const c = channels[i] || { approved: true, mute: false, solo: false, level: 0.78 };
             const ry = y + row.y;
             const active = row.conn;
+            const rowLvl = playing ? clamp(this.report.channels?.[i] || 0, 0, 1) : 0;
+            const rowOn = active && c.approved && !c.mute;
             // row separator
             ctx.strokeStyle = 'rgba(255,38,18,0.16)';
             ctx.lineWidth = 1;
             ctx.beginPath(); ctx.moveTo(x + 14, ry + 28.5); ctx.lineTo(x + w - 14, ry + 28.5); ctx.stroke();
+            // live row wash: glows with the channel's own output
+            if (rowOn) {
+                const wash = playing ? 0.03 + 0.11 * rowLvl + 0.015 * Math.sin(t * 2.4 + i * 1.3) : 0.012 + 0.012 * Math.sin(t * 1.6 + i * 1.1);
+                ctx.fillStyle = hexA(COLORS.green, clamp(wash, 0, 1));
+                ctx.fillRect(x + 14, ry + 1, w - 28, 27);
+            }
 
             // number & name
             ctx.fillStyle = hexA(col, active ? 0.9 : 0.45);
@@ -1326,18 +1667,24 @@ class PatchCanvas {
             ctx.textAlign = 'left';
 
             // meter (segmented) shows the real channel level
-            const meterLvl = playing ? (this.report.channels?.[i] || 0) : 0;
+            const meterLvl = rowLvl;
             const segs = 13;
             const mrect = row.meter;
             const segW = (mrect.w - (segs - 1) * 1.5) / segs;
             for (let s = 0; s < segs; s++) {
-                const lit = active && c.approved && !c.mute && meterLvl > (s + 0.5) / segs;
+                const lit = rowOn && meterLvl > (s + 0.5) / segs;
                 const sx = x + mrect.x + s * (segW + 1.5);
                 const fade = 1 - s / segs * 0.35;
                 ctx.fillStyle = lit ? (s >= segs - 2 ? COLORS.white : hexA(COLORS.green, 0.55 + fade * 0.45)) : 'rgba(31,240,162,0.13)';
-                if (lit && glowOn) { ctx.shadowColor = COLORS.green; ctx.shadowBlur = 4; }
+                if (lit && glowOn) { ctx.shadowColor = COLORS.green; ctx.shadowBlur = 4 + rowLvl * 7; }
                 ctx.fillRect(sx, y + mrect.y, segW, mrect.h);
                 ctx.shadowBlur = 0;
+            }
+            // unlit meter cells shimmer faintly on live channels so rows never look dead
+            if (!playing && rowOn) {
+                const cidx = (Math.floor(t * 5 + i * 2.3)) % segs;
+                ctx.fillStyle = hexA(COLORS.green, 0.16 + 0.1 * Math.sin(t * 3 + i));
+                ctx.fillRect(x + mrect.x + cidx * (segW + 1.5), y + mrect.y, segW, mrect.h);
             }
             // fader: vertical rail + handle showing the channel level
             const fx = x + row.fader.x + row.fader.w / 2;

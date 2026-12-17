@@ -402,13 +402,14 @@ test('arrange: section helpers', () => {
 
 // ------------------------------------------------------------------ patches
 
-test('patches: five starter songs, each already clean', () => {
-    assert.equal(PRESETS.length, 5);
+test('patches: ten starter songs, each already clean and round-trips through cleanPatch', () => {
+    assert.equal(PRESETS.length, 10);
     const names = PRESETS.map(p => p.name);
-    assert.equal(new Set(names).size, 5);
+    assert.equal(new Set(names).size, 10);
     for (const preset of PRESETS) {
         const song = clone(preset);
         const cleaned = cleanPatch(clone(preset));
+        assert.deepEqual(cleaned, song, `${preset.name}: cleanPatch changed the preset (not round-trip clean)`);
         assert.equal(cleaned.name, preset.name);
         assert.equal(cleaned.nodes.length, preset.nodes.length, `${preset.name}: a node was dropped by cleanPatch`);
         assert.equal(cleaned.wires.length, preset.wires.length, `${preset.name}: a wire was dropped by cleanPatch`);
@@ -425,7 +426,73 @@ test('patches: five starter songs, each already clean', () => {
             const to = song.nodes.find(n => n.id === w.to);
             if (to?.type === 'out') assert.match(w.port, /^ch[1-8]$/);
         }
+        // sections: valid pattern, sweep, fill, and off ids that are real generators
+        const byId = new Map(song.nodes.map(n => [n.id, n]));
+        for (const sec of song.sections) {
+            assert.ok(sec.name.length <= 8, `${preset.name}: section name too long: ${sec.name}`);
+            assert.ok(sec.bars >= 1 && sec.bars <= 8, `${preset.name}/${sec.name}: bars out of range`);
+            assert.ok(['A', 'B', 'C', 'D'].includes(sec.pat), `${preset.name}/${sec.name}: bad pattern`);
+            assert.ok(['none', 'lp-in', 'lp-out', 'fade-in', 'fade-out'].includes(sec.sweep), `${preset.name}/${sec.name}: bad sweep`);
+            assert.equal(typeof sec.fill, 'boolean');
+            for (const id of sec.off) {
+                const n = byId.get(id);
+                assert.ok(n, `${preset.name}/${sec.name}: off id ${id} missing`);
+                assert.equal(BLOCKS[n.type].category, 'generator', `${preset.name}/${sec.name}: off id ${id} is not a generator`);
+            }
+        }
+        // alternate patterns are only kept on the block types that can hold them, with valid data
+        for (const n of song.nodes) {
+            if (!n.alt) continue;
+            assert.ok(['steps', 'pianoroll', 'break', 'wave', 'arp'].includes(n.type), `${preset.name}: alt on ${n.type}`);
+            for (const pat of Object.keys(n.alt)) {
+                assert.ok(['B', 'C', 'D'].includes(pat), `${preset.name}: bad alt key ${pat}`);
+                const d = n.alt[pat];
+                if (n.type === 'steps') assert.equal(d.steps.length, 16);
+                if (n.type === 'break') assert.equal(d.slices.length, 16);
+                if (n.type === 'wave') assert.equal(d.table.length, 32);
+                if (n.type === 'arp') assert.ok(Array.isArray(d.notes) && d.notes.length > 0);
+                if (n.type === 'pianoroll') {
+                    assert.ok(Array.isArray(d.notes) && d.notes.length > 0);
+                    assert.ok(d.bars >= 1 && d.bars <= 8);
+                }
+            }
+        }
     }
+});
+
+test('patches: five new songs are distinct, complex and cover new sounds', () => {
+    const fresh = PRESETS.slice(5);
+    assert.deepEqual(fresh.map(p => p.name), ['Temple Of Rings', 'Glass Orchard', 'Clockwork Bazaar', 'Dub Sirens', 'Pocket Galaxy']);
+    const prefixes = ['tr_', 'go_', 'cb_', 'ds_', 'pg_'];
+    const scales = ['phrygian', 'minor', 'harmonic', 'chromatic', 'major'];
+    fresh.forEach((p, i) => {
+        assert.ok(p.nodes.length >= 20, `${p.name}: only ${p.nodes.length} nodes`);
+        assert.ok(p.sections.length >= 5, `${p.name}: only ${p.sections.length} sections`);
+        assert.ok(p.nodes.every(n => n.id === 'mixer_master' || n.id.startsWith(prefixes[i])), `${p.name}: id prefix mismatch`);
+        assert.equal(p.key.scale, scales[i]);
+        assert.equal(p.playSong, false, `${p.name}: starts in LOOP mode`);
+        assert.ok(p.sections.some(s => s.fill), `${p.name}: needs a fill section`);
+        assert.ok(p.sections.some(s => s.sweep !== 'none'), `${p.name}: needs a sweep section`);
+        assert.ok(p.sections.some(s => s.pat !== 'A'), `${p.name}: needs an alternate-pattern section`);
+        assert.ok(p.nodes.filter(n => n.alt && Object.keys(n.alt).length >= 1).length >= 3, `${p.name}: needs alternate patterns on several blocks`);
+        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'generator').length >= 6, `${p.name}: needs at least 6 generators`);
+        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'effect').length >= 2, `${p.name}: needs at least 2 effects`);
+        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'modulator').length >= 3, `${p.name}: needs at least 3 modulators`);
+    });
+    // the new songs between them cover a wide range of blocks, including winds and blown instruments
+    const used = new Set(fresh.flatMap(p => p.nodes.map(n => n.type)));
+    assert.ok(used.size >= 20, `new songs only use ${used.size} block types`);
+    assert.ok(fresh.filter(p => p.nodes.some(n => n.type === 'wind')).length >= 3, 'expected winds in at least 3 new songs');
+    const blown = fresh.map(p => p.nodes.filter(n => BLOCKS[n.type]?.blown).map(n => n.type));
+    assert.ok(blown.filter(b => b.length).length >= 3, 'expected blown instruments in at least 3 new songs');
+    assert.ok(new Set(blown.flat()).size >= 2, 'expected different blown instruments across new songs');
+    const sweeps = new Set(fresh.flatMap(p => p.sections.map(s => s.sweep)));
+    for (const sw of ['lp-in', 'lp-out', 'fade-out']) assert.ok(sweeps.has(sw), `missing sweep ${sw}`);
+    // distinct keys, tempos and song lengths
+    assert.equal(new Set(fresh.map(p => p.bpm)).size, 5);
+    assert.equal(new Set(fresh.map(p => Object.values(p.key).join(':'))).size, 5);
+    // each song's section layout is its own shape
+    assert.ok(new Set(fresh.map(p => p.sections.map(s => `${s.pat}${s.fill ? 'f' : ''}${s.sweep}`).join('|'))).size >= 4, 'section layouts too similar');
 });
 
 test('patches: preset 1 Jungle Anthem arrangement and air wiring', () => {
