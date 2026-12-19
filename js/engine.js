@@ -1299,9 +1299,24 @@ export class LivePlayer {
     }
 
     start(sectionIdx = 0) {
-        if (this.playing) return;
+        // Clicking another section while playing jumps straight to it: drop the
+        // previous lookahead and restart the cursor at the new section.
+        const wasPlaying = this.playing;
         this.ensureGraph();
         this.graph.restoreAudio();
+        if (wasPlaying) {
+            if (this.timer) { clearInterval(this.timer); this.timer = null; }
+            for (const id of this._uiTimers) clearTimeout(id);
+            this._uiTimers.clear();
+            const now = this.ctx.currentTime;
+            try {
+                const g = this.graph.killGain.gain;
+                g.cancelScheduledValues(now);
+                g.setValueAtTime(0, now);
+                g.setValueAtTime(0, now + 0.06);
+                g.linearRampToValueAtTime(1, now + 0.085);
+            } catch (e) { /* ignore */ }
+        }
         this.playing = true;
         this.finishing = false;
         const sections = this.patch.sections;

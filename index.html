@@ -77,7 +77,7 @@
                 </div>
                 <div class="top-actions">
                     <div class="menu-wrap">
-                        <button class="btn-top" id="btn-starter" title="Load a starter song">STARTER <span class="caret">▾</span></button>
+                        <button class="btn-top" id="btn-starter" title="Load a starter song"><span id="starter-label">STARTER</span> <span class="caret">▾</span></button>
                         <div id="starter-menu" class="drop-menu" hidden></div>
                     </div>
                     <button class="btn-top" id="btn-undo" title="Undo (Ctrl+Z)">UNDO</button>
@@ -96,6 +96,7 @@
 
         <main id="canvas-container">
             <canvas id="patch-canvas"></canvas>
+            <div id="sidebar-resize" class="splitter sidebar-splitter" title="Drag left/right to resize the block list · double-click to reset" role="separator" aria-orientation="vertical" aria-label="Resize block list"></div>
             <div id="toast" role="status" aria-live="polite"></div>
         </main>
 

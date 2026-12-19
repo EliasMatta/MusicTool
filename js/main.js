@@ -244,8 +244,25 @@ function syncTop() {
     if (active !== top.keyScale) top.keyScale.value = s.key?.scale || 'dorian';
     if (active !== top.songTitle) top.songTitle.value = s.name || '';
     document.title = `${s.name || 'Untitled'} — 神脈 / GOD PULSE`;
+    syncStarterUI(s);
     updateHistoryButtons();
     updateVfdStatic();
+}
+
+// Keep the STARTER button and its menu in sync with the open song: the button
+// shows the current song/preset name and the loaded preset is highlighted.
+function syncStarterUI(s) {
+    const label = $('starter-label');
+    if (label) label.textContent = (s?.name || 'STARTER').toUpperCase();
+    if (top.starter) top.starter.title = `Starter songs — current: ${s?.name || 'untitled'} (click to load a preset)`;
+    if (top.starterMenu) {
+        top.starterMenu.querySelectorAll('.drop-item').forEach((b) => {
+            const on = b.dataset.name === s?.name;
+            b.classList.toggle('active', on);
+            if (on) b.setAttribute('aria-current', 'true');
+            else b.removeAttribute('aria-current');
+        });
+    }
 }
 
 function updateHistoryButtons() {
@@ -462,6 +479,7 @@ function buildStarterMenu() {
     PRESETS.forEach((p, i) => {
         const b = el('button', 'drop-item');
         b.dataset.preset = String(i);
+        b.dataset.name = p.name;
         b.appendChild(el('b', null, p.name));
         const keyName = `${NOTE_NAMES[p.key.root]} ${SCALE_LABELS[p.key.scale] || p.key.scale}`;
         b.appendChild(el('span', null, `${p.bpm} BPM · ${keyName} · ${p.sections.length} section${p.sections.length > 1 ? 's' : ''}`));
@@ -846,6 +864,111 @@ function bindShortcuts() {
     });
 }
 
+// ------------------------------------------------------------------ resizable panels
+
+const LS_DOCK_H = 'god_pulse_dock_h';
+const LS_SIDEBAR_W = 'god_pulse_sidebar_w';
+const DEFAULT_DOCK_H = 326;
+const DEFAULT_SIDEBAR_W = 190;
+const MIN_DOCK_H = 200;
+
+const layoutPrefs = { dockH: DEFAULT_DOCK_H, sidebarW: DEFAULT_SIDEBAR_W };
+
+function readPref(key, fallback) {
+    try {
+        const v = parseFloat(localStorage.getItem(key));
+        return Number.isFinite(v) ? v : fallback;
+    } catch (err) { return fallback; }
+}
+function writePref(key, v) {
+    try { localStorage.setItem(key, String(v)); } catch (err) { /* ignore */ }
+}
+function clampDockH(h) {
+    const max = Math.max(MIN_DOCK_H, window.innerHeight - 280);
+    return clamp(Math.round(h), MIN_DOCK_H, max);
+}
+function clampSidebarW(w) {
+    return clamp(Math.round(w), 136, Math.min(360, Math.round(window.innerWidth * 0.4)));
+}
+function applyDockH(h) {
+    layoutPrefs.dockH = clampDockH(h);
+    document.documentElement.style.setProperty('--dock-h', layoutPrefs.dockH + 'px');
+    if (patchCanvas) patchCanvas.resize();
+    const handle = document.getElementById('dock-resize');
+    if (handle) handle.title = `Drag up/down to resize the timeline & editor (${layoutPrefs.dockH}px) · double-click to reset`;
+}
+function applySidebarW(w) {
+    layoutPrefs.sidebarW = clampSidebarW(w);
+    document.documentElement.style.setProperty('--sidebar-w', layoutPrefs.sidebarW + 'px');
+    if (patchCanvas) patchCanvas.resize();
+}
+
+function bindSplitter(handle, mode, getSize, setSize, reset, save) {
+    if (!handle) return;
+    handle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const start = mode === 'ns' ? e.clientY : e.clientX;
+        const startSize = getSize();
+        try { handle.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        document.body.classList.add('is-resizing');
+        document.body.style.cursor = mode === 'ns' ? 'ns-resize' : 'ew-resize';
+        handle.classList.add('dragging');
+        let moved = false;
+        let cur = startSize;
+        const onMove = (ev) => {
+            const d = (mode === 'ns' ? ev.clientY : ev.clientX) - start;
+            if (Math.abs(d) > 1) moved = true;
+            cur = mode === 'ns' ? startSize - d : startSize + d;
+            setSize(cur);
+        };
+        const onUp = () => {
+            document.removeEventListener('pointermove', onMove);
+            document.removeEventListener('pointerup', onUp);
+            document.removeEventListener('pointercancel', onUp);
+            document.body.classList.remove('is-resizing');
+            document.body.style.cursor = '';
+            handle.classList.remove('dragging');
+            try { handle.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+            if (moved) save(cur);
+        };
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', onUp);
+        document.addEventListener('pointercancel', onUp);
+    });
+    handle.addEventListener('dblclick', () => {
+        reset();
+        store.emit('toast', mode === 'ns' ? 'Timeline height reset' : 'Block list width reset');
+        save(mode === 'ns' ? layoutPrefs.dockH : layoutPrefs.sidebarW);
+    });
+}
+
+function initSplitters() {
+    applyDockH(readPref(LS_DOCK_H, DEFAULT_DOCK_H));
+    applySidebarW(readPref(LS_SIDEBAR_W, DEFAULT_SIDEBAR_W));
+
+    bindSplitter(
+        document.getElementById('sidebar-resize'), 'ew',
+        () => document.getElementById('sidebar').getBoundingClientRect().width,
+        (w) => applySidebarW(w),
+        () => applySidebarW(DEFAULT_SIDEBAR_W),
+        () => writePref(LS_SIDEBAR_W, layoutPrefs.sidebarW)
+    );
+    bindSplitter(
+        document.getElementById('dock-resize'), 'ns',
+        () => document.getElementById('dock').getBoundingClientRect().height,
+        (h) => applyDockH(h),
+        () => applyDockH(DEFAULT_DOCK_H),
+        () => writePref(LS_DOCK_H, layoutPrefs.dockH)
+    );
+
+    window.addEventListener('resize', () => {
+        applyDockH(layoutPrefs.dockH);
+        applySidebarW(layoutPrefs.sidebarW);
+    });
+}
+
 // ------------------------------------------------------------------ clock loop
 
 function clockLoop(now) {
@@ -874,6 +997,7 @@ function init() {
     initRecord();
     initCanvas();
     initTimeline();
+    initSplitters();
     initMidi();
 
     syncTop();

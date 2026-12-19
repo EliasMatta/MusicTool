@@ -52,12 +52,20 @@ npm test
 - **Mixer 出力** — 8 channels. 承認 / 否定 (green / red) approves or mutes a
   channel, M and S mute/solo, faders set level, MASTER sits in the header.
   Channels are named after the instrument feeding them.
+- **Resizable layout** — drag the red grip above the dock up/down to resize the
+  timeline, song grid and block editors; drag the dark splitter on the right
+  edge of the block list left/right to resize the sidebar. Double-click either
+  grip to reset it. The canvas reflows to fill the space left over, and both
+  sizes are remembered between visits.
 - **Dock editors** — select a block to edit it at the bottom:
   STEPS (note grid, wheel to change pitch, Shift-click for slide, velocity and
-  gate), PIANO ROLL (all 12 notes, out-of-key rows darker; Lock to key turns
-  itself off with a message when you place an out-of-key note), WAVE table,
-  BREAK pads, ARP / KEYS / CHORD, sound panels for every generator, plus the
-  PARTS grid to switch generators on/off per section.
+  gate), PIANO ROLL (an endless scrollable keyboard from C-1 to G9, 128 pitches
+  with out-of-key rows darker; scroll up/down for every octave and right for as
+  many bars as you need, it keeps growing and draws a new note past the loop
+  end automatically — up to 256 bars — Lock to key turns itself off with a
+  message when you place an out-of-key note), WAVE table, BREAK pads, ARP /
+  KEYS / CHORD, sound panels for every generator, plus the SONG GRID to switch
+  parts on/off per section.
 - **Timeline (how to read it)** — the dock strip is a song roadmap:
   - **Top row** — one card per section, left to right (`→` arrows), with the
     section number and name, bar count, and one cell per bar (white cell = bar
@@ -71,19 +79,27 @@ npm test
     or `STOPPED` with the selected section's length, pattern and sweep.
     **+ SECTION** appends a section after the last card.
   - **Edit row** — edits the selected section: `BARS −/+` (1–8), `PATTERN A–D`
-    (editing B–D copies A first), `FILL` toggle and `SWEEP` menu. **? HOW TO
-    READ** opens a plain-language guide over the canvas (Esc or click outside
-    closes it).
+    (editing B–D copies A first), `FILL` toggle and `SWEEP` menu. `⊞ SONG GRID`
+    deselects the open block and shows the song grid; **? HOW TO READ** opens a
+    plain-language guide over the canvas (Esc or click outside closes it).
   - **Key row** — always-visible legend of every card, cell and tag symbol.
-  - **Parts grid** — when no block is selected, shows each generator as a card
-    with ON/OFF for the current section and 16 pips for the steps it plays.
-    Parts are switched off at the generator, so delay and reverb tails ring on.
+  - **Song grid** — shown when no block is selected (or via `⊞ SONG GRID`):
+    parts (generators) are rows, sections are columns, like a score sheet.
+    Header cells carry the section name, bar count, pattern, fill and sweep
+    tags. A green cell means the part plays in that section, a dark cell means
+    it is muted — click any cell to toggle it. Click a column header to select
+    that section; drag the right edge of a column left/right to resize its bars
+    (1–8); `+ ADD SECTION` appends a section. Drag the header, hold Shift while
+    wheeling or use the scrollbar to move sideways — the grid scrolls
+    horizontally through long songs, marks the playing column and fills a
+    progress bar as each section runs. Parts are switched off at the
+    generator, so delay and reverb tails ring on.
 - **Transport & top bar** — PLAY / STOP, TEMPO, SWING, KEY (root + scale),
   SONG name, 7-seg active-time clock with BAR readout, STANDBY / LIMIT lamps.
-  STARTER loads one of the ten starter songs, UNDO / REDO step through
-  history, OPEN loads `songs/` or a local `.json`, SAVE writes to `songs/` or
-  downloads, EXPORT renders a 16-bit stereo WAV. MIDI, REC and GLOW are
-  remembered between visits.
+  STARTER loads one of the fifteen starter songs (the button always shows the
+  current song's name), UNDO / REDO step through history, OPEN loads `songs/`
+  or a local `.json`, SAVE writes to `songs/` or downloads, EXPORT renders a
+  16-bit stereo WAV. MIDI, REC and GLOW are remembered between visits.
 - **Recording** — arm REC while playing. Notes from MIDI or the computer
   keyboard piano are written into the selected sound's pattern (or a new PIANO
   ROLL when needed), one undo step per loop pass. Stopping, or opening another
@@ -105,9 +121,17 @@ npm test
 | 8 | Clockwork Bazaar | 148 | G harmonic minor | Mechanical zap / crush percussion, pulse lead through delay, FM bass steps, six sections with fills and sweeps. |
 | 9 | Dub Sirens | 76 | C chromatic | Dub sub-bass, off-beat chords through delay + reverb, roll → Wind → Harmonica, siren and crackle noise in six sections. |
 | 10 | Pocket Galaxy | 118 | A major | Bright space chiptune: roll → Wind → Kazoo → bitcrush → delay, growl bass steps, synth, snare through drive, six sections. |
+| 11 | Vice Horizon | 100 | F# minor | Vice City sunset cruise × Justice: butter bass, flute lead, sweeping noise pads, pumped drive chains and filters, 27 blocks over five sections (~1:02). |
+| 12 | Neon Verdict | 118 | G phrygian | Neon-lit chase with kazoo hook, break-driven drums, sidechained butter pad and filter sweeps, 28 blocks over six sections (~1:01). |
+| 13 | Coastline Heat | 120 | A dorian | Coastal drive with keys stabs, harmonica lead, breakbeats, acid steps and pumping filters, 29 blocks over six sections (1:00). |
+| 14 | Velvet Sirens | 96 | G# minor | Slow-burn sirens: chord stabs, lush pad and drawbar organ-like waves, siren noise, tape-echo arps, 27 blocks over five sections (1:00). |
+| 15 | Afterglow Heist | 126 | C# harmonic | Dawn heist finale with random-modulated pitch-slide leads, brassy synths, driving drums and filter sweeps, 30 blocks over six sections (~1:01). |
 
 Every starter song round-trips through `cleanPatch` unchanged and each uses
-its own arrangement, patterns B–D, fills and sweeps.
+its own arrangement, patterns B–D, fills and sweeps. Songs 6–15 are long-form
+multi-section pieces; 11–15 were built as a Vice City × Justice soundtrack
+set — each uses all eight mixer channels, a different combination of blocks
+(together covering every block type in the studio) and runs about a minute.
 
 ## Keyboard shortcuts
 
@@ -128,7 +152,7 @@ its own arrangement, patterns B–D, fills and sweeps.
 | --- | --- |
 | `index.html`, `style.css` | App shell and VFD styling (glow, scanlines, bloom). |
 | `js/blocks.js` | Block definitions, scales, sounds, cable rules, `cleanPatch`. |
-| `js/patches.js` | The ten starter songs. |
+| `js/patches.js` | The fifteen starter songs. |
 | `js/arrange.js` | Pattern resolution, note generation, parts grid. |
 | `js/engine.js` | Web Audio synth graph, voices, sequencer, live player, offline WAV render. |
 | `js/audio.js` | Live audio service wrapper (play/stop/preview, UI state, meters). |
@@ -136,10 +160,10 @@ its own arrangement, patterns B–D, fills and sweeps.
 | `js/store.js` | Song state, undo/redo snapshots, autosave. |
 | `js/canvas.js` | Patch canvas rendering and interaction, mixer. |
 | `js/faces.js`, `js/screens.js` | Drawn block faces and dot-matrix displays. |
-| `js/editors.js` | Dock editors for notes, wave tables, breaks, sound panels. |
-| `js/timeline.js` | Timeline strip and dock panel. |
+| `js/editors.js` | Dock editors for notes, endless virtualized piano roll, wave tables, breaks, sound panels. |
+| `js/timeline.js` | Timeline strip, resizable dock, song grid and dock panel. |
 | `js/midi.js` | Web MIDI and computer keyboard piano. |
 | `js/record.js` | Overdub recording into patterns. |
-| `js/main.js` | Top bar, clock, modals, sidebar, shortcuts, startup. |
+| `js/main.js` | Top bar, clock, modals, sidebar, splitters, shortcuts, startup. |
 | `server.js` | Zero-dependency local static server and `/api/songs` store. |
 | `tests/core.test.js` | `node --test` suite. |

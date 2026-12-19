@@ -199,7 +199,7 @@ export const BLOCKS = {
     },
     pianoroll: {
         category: 'notes', title: 'PIANO ROLL', kanji: '譜面', in: null, out: 'note', size: [220, 222],
-        desc: 'Melody and drum patterns, 8 bars max. Edit notes in the dock.',
+        desc: 'Melody and drum patterns that grow as long as you draw. Edit notes in the dock.',
         params: {
             lockKey: toggle(1, 'LOCK TO KEY'),
             pitch: { default: 0, min: -24, max: 24, step: 1, type: 'knob', display: 'semi' }
@@ -358,6 +358,7 @@ export const SIDEBAR = [
 export const MAX_CHANNELS = 8;
 export const MAX_SECTIONS = 64;
 export const MAX_BARS = 8;
+export const MAX_ROLL_BARS = 256;
 export const MAX_STEPS = 64;
 
 // ---------------------------------------------------------------- helpers
@@ -623,7 +624,7 @@ function sanitizeNode(raw, key, seen) {
         if (!steps.length) { node.data = defaultStepsData(key); } else node.data = { steps: out };
     } else if (raw.type === 'pianoroll') {
         const notes = Array.isArray(data?.notes) ? data.notes : [];
-        const bars = isFiniteNum(data?.bars) ? clamp(Math.round(data.bars), 1, MAX_BARS) : 1;
+        const bars = isFiniteNum(data?.bars) ? clamp(Math.round(data.bars), 1, MAX_ROLL_BARS) : 1;
         const maxStep = bars * 16;
         const out = [];
         for (const n of notes) {

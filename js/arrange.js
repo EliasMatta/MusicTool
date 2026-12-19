@@ -1,7 +1,7 @@
 // js/arrange.js - Works out each channel's role and builds an arrangement from a loop.
 // Pure helpers: pattern resolution, note generation, part names.
 
-import { BLOCKS, SCALES, clone, degreeToMidi, isFiniteNum, defaultData } from './blocks.js';
+import { BLOCKS, SCALES, clone, degreeToMidi, isFiniteNum, defaultData, MAX_ROLL_BARS } from './blocks.js';
 
 export function patternOf(node, pat) {
     if (pat && pat !== 'A' && node.alt && node.alt[pat]) return node.alt[pat];
@@ -62,7 +62,7 @@ export function noteEventsAt(song, node, pat, step16, sec) {
             break;
         }
         case 'pianoroll': {
-            const bars = Math.max(1, Math.min(8, data.bars || 1));
+            const bars = Math.max(1, Math.min(MAX_ROLL_BARS, data.bars || 1));
             const len16 = bars * 16;
             const pos = step16 % len16;
             for (const n of data.notes || []) {

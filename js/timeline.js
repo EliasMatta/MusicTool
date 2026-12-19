@@ -50,6 +50,15 @@ function totalBars(song) {
 export function initTimeline() {
     const dock = document.getElementById('dock');
     dock.innerHTML = '';
+    // drag handle between the canvas and the dock: resizes timeline + editor
+    const grip = el('div', 'dock-resize');
+    grip.id = 'dock-resize';
+    grip.setAttribute('role', 'separator');
+    grip.setAttribute('aria-orientation', 'horizontal');
+    grip.setAttribute('aria-label', 'Resize timeline and editor');
+    grip.title = 'Drag up/down to resize the timeline & editor · double-click to reset';
+    grip.appendChild(el('span', 'dock-resize-grip', '⇕ DRAG TO RESIZE TIMELINE ⇕'));
+    dock.appendChild(grip);
     stripEl = el('div', 'timeline-strip');
     stripEl.id = 'timeline-strip';
     panelEl = el('div', 'dock-panel');
@@ -250,6 +259,20 @@ function renderStrip() {
     grp.appendChild(sweepBox);
     row2.appendChild(grp);
 
+    // grid view button at the end of the edit row
+    const gridBtn = el('button', 'tl-btn tl-grid-btn' + (store.selectedNodeId === null ? ' on' : ''), '⊞ SONG GRID');
+    gridBtn.id = 'tl-grid-btn';
+    gridBtn.title = 'Show the song grid below: every part as a row, every section as a column. Click a cell to mute/unmute a part. (Esc also deselects a block.)';
+    gridBtn.addEventListener('click', () => {
+        if (store.selectedNodeId !== null) {
+            store.selectNode(null);
+            store.emit('toast', 'Song grid — click a cell to mute/unmute a part in that section');
+        }
+        const sc = document.getElementById('song-grid-scroll');
+        if (sc) sc.scrollIntoView({ block: 'nearest' });
+    });
+    row2.appendChild(gridBtn);
+
     // help button at the end of the edit row
     const help = el('button', 'tl-btn tl-help-btn' + (guideOpen ? ' on' : ''), guideOpen ? '× CLOSE GUIDE' : '? HOW TO READ');
     help.id = 'tl-help-btn';
@@ -400,6 +423,7 @@ function paintPlayhead() {
         });
     });
     updateReadout();
+    paintGridPlayhead();
 }
 
 function updateReadout() {
@@ -446,9 +470,11 @@ function guidePanel() {
         ['PAT A–D', 'The note pattern a section uses. STEPS, PIANO ROLL, ARP, BREAK and WAVE each start with base pattern A. An amber PAT B/C/D tag means the section switches those blocks to alternate pattern copies. A block with no copy follows A — when a section is on B, C or D, edit that block below to give it its own copy.'],
         ['✦ FILL', 'Adds extra drum/note fill hits in the last 4 sixteenths (the final beat) of this section. Fills only play in SONG ▶ mode; LOOP ↻ mode skips them.'],
         ['SWEEP', 'A whole-mix move across the section: ▲ FILTER IN / ▼ FILTER OUT sweeps the master low-pass, ▲ FADE IN / ▼ FADE OUT sweeps volume. It runs from the first step of the section and only in SONG ▶ mode.'],
-        ['OFF n', 'How many generators are muted in this section — hover the tag to see which ones. Parts switch off at the generator, so echo and reverb trails ring on. When no block is selected, the PARTS grid below has ON/OFF buttons per generator.'],
+        ['OFF n', 'How many generators are muted in this section — hover the tag to see which ones. Parts switch off at the generator, so echo and reverb trails ring on. When no block is selected, the SONG GRID below shows every part as a row and every section as a column.'],
+        ['SONG GRID', 'Rows = parts (generators), columns = sections. A green cell means the part plays in that section; a dark cell means it is muted — click any cell to toggle it. Click a column header to select that section. Drag a column’s right edge left or right to resize its bars (1–8). + ADD appends a new section. Drag the header, use Shift+wheel or drag the bottom scrollbar to move sideways.'],
+        ['PIANO ROLL ∞', 'The piano roll is endless. Wheel scrolls up and down across all 128 pitches; Shift+wheel, dragging the bar ruler or pushing the edge while drawing scrolls sideways. Drawing past the loop end grows the loop automatically — the dimmed striped area is beyond the loop.'],
         ['LOOP ↻ vs SONG ▶', 'LOOP repeats the selected section forever and skips fills and sweeps. SONG plays from the selected section to the end of the song once (with fills and sweeps), then stops. The button beside the map switches modes.'],
-        ['EDIT ROW', 'Edits apply to the selected section: BARS −/+ sets its length (1–8), PATTERN A–D picks its pattern letter, FILL and SWEEP belong to it. Everything is undoable with Ctrl+Z / Ctrl+Y.']
+        ['EDIT ROW + SIZE', 'Edits apply to the selected section: BARS −/+ sets its length (1–8), PATTERN A–D picks its pattern letter, FILL and SWEEP belong to it. ⊞ SONG GRID closes the open block editor, ? HOW TO READ opens this guide. Drag the red grip above the dock up or down (or the block list’s right edge left or right) to resize sections; double-click a grip to reset. Everything is undoable with Ctrl+Z / Ctrl+Y.']
     ];
     const grid = el('div', 'tl-g-grid');
     for (const [h, body] of items) {
@@ -503,6 +529,12 @@ function addSection() {
     store.emit('toast', `Section ${ns.name} added (${ns.bars} bars, pattern ${ns.pat})`);
     const newAt = store.song.at;
     if (audio.isRunning) audio.play(newAt);
+    requestAnimationFrame(() => {
+        const sc = document.getElementById('song-grid-scroll');
+        if (sc) { sc.scrollLeft = sc.scrollWidth; gridScrollLeft = sc.scrollLeft; }
+        const flow = document.getElementById('tl-flow');
+        if (flow) flow.scrollLeft = flow.scrollWidth;
+    });
 }
 
 function removeSection(idx) {
@@ -532,36 +564,86 @@ function renderPanel() {
     }
 }
 
-// Which of the 16 steps fire for this generator in the current section?
-function partBits(song, gen, sec) {
-    const def = BLOCKS[gen.type];
-    const secCtx = { ...sec, fill: !!sec.fill, _key: song.key };
-    const bits = new Array(16).fill(false);
-    let sources = [];
-    if (gen.type === 'break') sources = [];
-    else if (def?.blown) sources = upstreamNoteSources(song, gen.id);
-    else sources = noteSourceWires(song, gen.id);
-    for (let s = 0; s < 16; s++) {
-        let evs = [];
-        if (sources.length) {
-            for (const src of sources) evs = evs.concat(noteEventsAt(song, src, sec.pat, s, secCtx));
-        } else {
-            evs = autoNotes(gen, s, secCtx);
-        }
-        bits[s] = evs.length > 0;
-    }
-    return bits;
+let gridScrollLeft = 0;
+let gridScrollTop = 0;
+
+// Song grid state that must survive re-renders (for live playhead updates).
+let gridEls = null; // { wrap, cols: Map(idx -> colEl), cells: Map(sectionIdx -> cellEls[]) }
+
+function colWidthForBars(bars) {
+    return Math.max(58, Math.round(bars * 26 + 18));
+}
+const SG_PX_PER_BAR = 26;
+const SG_COL_PAD = 18;
+
+function sweepShort(sw) {
+    return {
+        'lp-in': '▲ FLT IN', 'lp-out': '▼ FLT OUT', 'fade-in': '▲ FADE', 'fade-out': '▼ FADE'
+    }[sw] || sw;
 }
 
+function startColResize(e, i, col, btn, grip) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const sec = store.song.sections[i];
+    const startX = e.clientX;
+    const startW = col.getBoundingClientRect().width;
+    const startBars = sec.bars;
+    const baseTitle = col.title;
+    let previewBars = startBars;
+    try { grip.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    col.classList.add('resizing');
+    document.body.classList.add('is-resizing');
+    document.body.style.cursor = 'ew-resize';
+    const barsEl = btn.querySelector('.sg-col-bars');
+    const apply = (px) => {
+        col.style.width = px + 'px';
+        const cells = gridEls?.cells.get(i) || [];
+        for (const c of cells) c.style.width = px + 'px';
+    };
+    const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        previewBars = clamp(Math.round((startW + dx - SG_COL_PAD) / SG_PX_PER_BAR), 1, 8);
+        apply(colWidthForBars(previewBars));
+        if (barsEl) barsEl.textContent = `${previewBars}b`;
+        btn.title = `${previewBars} bar${previewBars > 1 ? 's' : ''} — release to apply`;
+    };
+    const finish = (commit) => {
+        document.removeEventListener('pointermove', onMove);
+        document.removeEventListener('pointerup', onUp);
+        document.removeEventListener('pointercancel', onCancel);
+        document.body.classList.remove('is-resizing');
+        document.body.style.cursor = '';
+        col.classList.remove('resizing');
+        btn.title = baseTitle;
+        try { grip.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        if (commit && previewBars !== startBars) {
+            store.change(s => { if (s.sections[i]) s.sections[i].bars = previewBars; });
+            store.emit('toast', `Section ${sec.name}: ${previewBars} bar${previewBars > 1 ? 's' : ''}`);
+        } else {
+            renderDock();
+        }
+    };
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', onCancel);
+}
+
+// ---------- song grid: parts as rows, sections as columns (like a score sheet)
+
 function renderParts(root) {
+    gridEls = null;
     const song = store.song;
     const sec = currentSection();
     const { rows } = partsGrid(song, song.at);
 
-    const head = el('div', 'parts-head');
-    head.appendChild(el('span', 'ed-title', 'PARTS 部分'));
+    const head = el('div', 'parts-head sg-head');
+    head.appendChild(el('span', 'ed-title', 'SONG GRID 楽譜'));
     head.appendChild(el('span', 'ed-info', `SECTION ${song.at + 1} ${sec.name} · ${sec.bars} BARS · PATTERN ${sec.pat} · ${song.playSong ? 'SONG ▶ MODE' : 'LOOP ↻ MODE'}`));
-    head.appendChild(el('span', 'ed-hint', 'Each card is a generator · green pips show the steps it plays in this section · click a card to edit its block'));
+    head.appendChild(el('span', 'ed-hint', 'Green = part ON in that section · click a cell to mute/unmute · drag a column’s right edge to resize its bars · Shift+wheel or drag the header moves sideways · click a header to select the section · + ADD appends a section'));
     root.appendChild(head);
 
     if (!rows.length) {
@@ -570,51 +652,198 @@ function renderParts(root) {
         return;
     }
 
-    const grid = el('div', 'parts-grid');
-    for (const r of rows) {
-        const card = el('div', 'part-card' + (r.off ? ' off' : ''));
-        card.dataset.node = r.id;
-        card.tabIndex = 0;
-        card.title = `Select ${r.title} on the canvas`;
-        const top = el('div', 'part-top');
-        top.appendChild(el('span', 'part-ch' + (r.channel ? '' : ' none'), r.channel ? `CH ${r.channel}` : 'NO CH'));
-        top.appendChild(el('span', 'part-name', r.title));
-        top.appendChild(el('span', 'part-kanji', r.kanji));
-        card.appendChild(top);
-        const bottom = el('div', 'part-bottom');
-        const state = el('span', 'part-state', r.off ? 'OFF in this section' : 'ON in this section');
-        bottom.appendChild(state);
-        const btn = el('button', 'ed-btn part-toggle' + (r.off ? '' : ' on'), r.off ? 'TURN ON' : 'TURN OFF');
-        btn.title = r.off ? `Switch ${r.title} on in section ${sec.name}` : `Switch ${r.title} off in section ${sec.name}`;
-        btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            store.change(s => {
-                const cur = s.sections[s.at];
-                if (r.off) cur.off = cur.off.filter(id => id !== r.id);
-                else if (!cur.off.includes(r.id)) cur.off.push(r.id);
-            });
-            store.emit('toast', `${r.title} ${r.off ? 'ON' : 'OFF'} in section ${sec.name}`);
+    const scroll = el('div', 'sg-scroll');
+    scroll.id = 'song-grid-scroll';
+    scroll.tabIndex = 0;
+    const canvas = el('div', 'sg-canvas');
+
+    const headRow = el('div', 'sg-head-row');
+    const corner = el('div', 'sg-corner');
+    corner.appendChild(el('b', null, 'PARTS'));
+    corner.appendChild(el('span', 'sg-corner-sub', `${rows.length} PART${rows.length > 1 ? 'S' : ''} × ${song.sections.length} SECTIONS`));
+    headRow.appendChild(corner);
+
+    const cols = new Map();
+    const cellMap = new Map();
+    let pan = null;
+    let panMoved = false;
+
+    song.sections.forEach((s, i) => {
+        const active = i === song.at;
+        const col = el('div', 'sg-col' + (active ? ' active' : '') + (s.pat !== 'A' ? ' alt' : '') + (s.fill ? ' fill' : ''));
+        col.dataset.idx = String(i);
+        col.style.width = colWidthForBars(s.bars) + 'px';
+        col.title = `Section ${i + 1} ${s.name} · ${s.bars} bars · pattern ${s.pat}${s.fill ? ' · fill' : ''}${s.sweep !== 'none' ? ' · sweep ' + SWEEP_LABEL[s.sweep] : ''}${s.off.length ? ' · ' + s.off.length + ' muted' : ''}`;
+
+        const btn = el('button', 'sg-col-btn');
+        btn.type = 'button';
+        btn.dataset.idx = String(i);
+        const line1 = el('span', 'sg-col-line1');
+        line1.appendChild(el('span', 'sg-col-idx', String(i + 1)));
+        line1.appendChild(el('span', 'sg-col-name', s.name));
+        line1.appendChild(el('span', 'sg-col-bars', `${s.bars}b`));
+        btn.appendChild(line1);
+        const tags = el('span', 'sg-col-tags');
+        tags.appendChild(el('span', 'sg-tag pat' + (s.pat !== 'A' ? ' alt' : ' dim'), `PAT ${s.pat}`));
+        if (s.fill) tags.appendChild(el('span', 'sg-tag fill', '✦ FILL'));
+        if (s.sweep !== 'none') tags.appendChild(el('span', 'sg-tag sweep', sweepShort(s.sweep)));
+        if (s.off.length) tags.appendChild(el('span', 'sg-tag off', `OFF ${s.off.length}`));
+        btn.appendChild(tags);
+        btn.addEventListener('click', () => {
+            if (panMoved) return;
+            if (i !== store.song.at) {
+                selectSection(i);
+                store.emit('toast', `Section ${i + 1} ${s.name} selected · ${s.bars} bars · pattern ${s.pat}`);
+            }
         });
-        bottom.appendChild(btn);
-        card.appendChild(bottom);
+        col.appendChild(btn);
+        col.appendChild(el('span', 'sg-progress'));
 
-        // step pips: what this generator's pattern plays in this section
-        const gen = song.nodes.find(n => n.id === r.id);
-        const bits = gen ? partBits(song, gen, sec) : new Array(16).fill(false);
-        const bitsEl = el('div', 'part-bits');
-        bitsEl.title = `${r.title}: steps that trigger in section ${sec.name} (pattern ${sec.pat})${r.off ? ' — muted in this section' : ''}`;
-        for (let i = 0; i < 16; i++) {
-            bitsEl.appendChild(el('span', 'part-bit' + (i % 4 === 0 ? ' beat' : '') + (bits[i] ? ' on' : '')));
+        const grip = el('span', 'sg-col-grip');
+        grip.title = `Drag left/right to change the length of section ${i + 1} (${s.name}) · 1–8 bars`;
+        grip.addEventListener('pointerdown', (e) => startColResize(e, i, col, btn, grip));
+        col.appendChild(grip);
+
+        cols.set(i, col);
+        cellMap.set(i, []);
+        headRow.appendChild(col);
+    });
+
+    const addCol = el('button', 'sg-add-col');
+    addCol.id = 'sg-add-col';
+    addCol.type = 'button';
+    addCol.title = 'Append a new section after the last column (copies the selected section’s length & pattern)';
+    addCol.append(el('span', 'sg-add-plus', '+ ADD'), el('span', 'sg-add-sub', 'SECTION'));
+    addCol.addEventListener('click', () => addSection());
+    headRow.appendChild(addCol);
+    canvas.appendChild(headRow);
+
+    // drag the header sideways to scroll through the song. Wait for a real drag
+    // before capturing the pointer, otherwise a plain click on a column header
+    // would be retargeted to the row and never reach the column button.
+    headRow.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest('.sg-col-grip') || e.target.closest('.sg-add-col')) return;
+        pan = { x: e.clientX, sl: scroll.scrollLeft, moved: false, pid: e.pointerId };
+        panMoved = false;
+    });
+    headRow.addEventListener('pointermove', (e) => {
+        if (!pan) return;
+        const dx = e.clientX - pan.x;
+        if (Math.abs(dx) > 4) {
+            if (!pan.moved) {
+                pan.moved = true;
+                try { headRow.setPointerCapture(pan.pid); } catch (err) { /* ignore */ }
+                headRow.classList.add('panning');
+            }
+            panMoved = true;
+            scroll.scrollLeft = pan.sl - dx;
         }
-        card.appendChild(bitsEl);
+    });
+    const endPan = () => {
+        if (!pan) return;
+        if (pan.moved) {
+            try { headRow.releasePointerCapture(pan.pid); } catch (err) { /* ignore */ }
+            setTimeout(() => { panMoved = false; }, 60);
+        }
+        pan = null;
+        headRow.classList.remove('panning');
+    };
+    headRow.addEventListener('pointerup', endPan);
+    headRow.addEventListener('pointercancel', endPan);
 
-        card.addEventListener('click', () => store.selectNode(r.id));
-        card.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); store.selectNode(r.id); } });
-        grid.appendChild(card);
-    }
-    root.appendChild(grid);
+    rows.forEach((r, rowIdx) => {
+        const row = el('div', 'sg-row');
+        row.dataset.node = r.id;
 
-    const foot = el('div', 'parts-foot');
-    foot.appendChild(el('span', 'ed-hint', 'Parts switch off at the generator, so echo and reverb trails ring on. The same OFF list is shown on each timeline card as “OFF n”.'));
+        const label = el('button', 'sg-rowlabel');
+        label.type = 'button';
+        label.title = `Edit ${r.title} (${r.kanji}) — opens this block’s editor below`;
+        label.appendChild(el('span', 'sg-rownum', String(rowIdx + 1)));
+        label.appendChild(el('span', 'sg-rowch' + (r.channel ? '' : ' none'), r.channel ? `CH ${r.channel}` : 'NO CH'));
+        label.appendChild(el('span', 'sg-rowname', r.title));
+        label.appendChild(el('span', 'sg-rowkanji', r.kanji));
+        label.addEventListener('click', () => store.selectNode(r.id));
+        row.appendChild(label);
+
+        song.sections.forEach((s, i) => {
+            const isOff = s.off.includes(r.id);
+            const cell = el('button', 'sg-cell ' + (isOff ? 'off' : 'on') + (i === song.at ? ' sel' : ''));
+            cell.type = 'button';
+            cell.dataset.sec = String(i);
+            cell.dataset.node = r.id;
+            cell.style.width = colWidthForBars(s.bars) + 'px';
+            cell.title = `${r.title}${r.channel ? ' · CH ' + r.channel : ''} — ${isOff ? 'OFF' : 'ON'} in section ${i + 1} ${s.name} (${s.bars} bars, pattern ${s.pat}). Click to ${isOff ? 'turn ON' : 'mute'} in this section.`;
+            cell.setAttribute('aria-pressed', isOff ? 'false' : 'true');
+            cell.setAttribute('aria-label', `${r.title} ${isOff ? 'OFF' : 'ON'} in section ${i + 1} ${s.name}`);
+            cell.appendChild(el('span', 'sg-cell-tag', isOff ? 'OFF' : 'ON'));
+            cell.addEventListener('click', () => {
+                store.change(st => {
+                    const cur = st.sections[i];
+                    if (!cur) return;
+                    if (isOff) cur.off = cur.off.filter(id => id !== r.id);
+                    else if (!cur.off.includes(r.id)) cur.off.push(r.id);
+                });
+                store.emit('toast', `${r.title} ${isOff ? 'ON' : 'OFF'} in section ${i + 1} ${s.name}${isOff ? '' : ' — the tail keeps ringing'}`);
+            });
+            cellMap.get(i).push(cell);
+            row.appendChild(cell);
+        });
+        row.appendChild(el('div', 'sg-row-add-space'));
+        canvas.appendChild(row);
+    });
+
+    scroll.appendChild(canvas);
+    root.appendChild(scroll);
+
+    scroll.addEventListener('wheel', (e) => {
+        if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+            e.preventDefault();
+            const d = e.shiftKey ? (e.deltaY || e.deltaX) : e.deltaX;
+            scroll.scrollLeft += d;
+        }
+    }, { passive: false });
+    scroll.addEventListener('scroll', () => {
+        gridScrollLeft = scroll.scrollLeft;
+        gridScrollTop = scroll.scrollTop;
+    }, { passive: true });
+
+    scroll.scrollLeft = gridScrollLeft;
+    scroll.scrollTop = gridScrollTop;
+    gridEls = { wrap: scroll, cols, cells: cellMap };
+    paintGridPlayhead();
+
+    const foot = el('div', 'parts-foot sg-foot');
+    foot.appendChild(el('span', 'ed-hint', 'Parts switch off at the generator, so echo & reverb tails ring on. OFF counts also show on the timeline cards above. Click a row name to open that block’s editor. Everything here is undoable (Ctrl+Z).'));
     root.appendChild(foot);
+
+    requestAnimationFrame(() => {
+        if (!scroll.isConnected) return;
+        const selCol = cols.get(store.song.at);
+        if (!selCol) return;
+        const left = selCol.offsetLeft - scroll.offsetLeft;
+        const right = left + selCol.offsetWidth;
+        if (left < scroll.scrollLeft + 40) scroll.scrollLeft = Math.max(0, left - 40);
+        else if (right > scroll.scrollLeft + scroll.clientWidth - 8) scroll.scrollLeft = right - scroll.clientWidth + 24;
+        gridScrollLeft = scroll.scrollLeft;
+    });
+}
+
+function paintGridPlayhead() {
+    if (!gridEls || !gridEls.wrap || !gridEls.wrap.isConnected) return;
+    const playing = !!(audio.isRunning && lastEv);
+    const ev = playing ? lastEv : null;
+    gridEls.cols.forEach((col, i) => {
+        const isPlaying = !!ev && ev.sectionIdx === i;
+        col.classList.toggle('playing', isPlaying);
+        const prog = col.querySelector('.sg-progress');
+        if (prog) {
+            const sec = store.song.sections[i];
+            const total = Math.max(1, (sec?.bars || 4) * 16);
+            const pct = isPlaying ? clamp(((ev.step + 1) / total) * 100, 0, 100) : 0;
+            prog.style.width = pct.toFixed(2) + '%';
+        }
+        const cells = gridEls.cells.get(i) || [];
+        for (const c of cells) c.classList.toggle('live', isPlaying);
+    });
 }

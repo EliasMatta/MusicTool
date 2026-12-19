@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-    BLOCKS, SIDEBAR, SCALES, SOUNDS, MAX_CHANNELS,
+    BLOCKS, SIDEBAR, SCALES, SOUNDS, MAX_CHANNELS, MAX_ROLL_BARS,
     cleanPatch, blankSong, cableProblem, createsLoop, freeChannel, channelNames,
     modeStartKnobs, inScale, degreeToMidi, defaultData, defaultChannels, clamp
 } from '../js/blocks.js';
@@ -15,7 +15,7 @@ import {
 } from '../js/arrange.js';
 import { cablePoints, distToSegment, distToCable, routeCable } from '../js/route.js';
 import { stepDuration, encodeWav } from '../js/engine.js';
-import { PRESETS } from '../js/patches.js';
+import { PRESETS, blockSize } from '../js/patches.js';
 import { server, safeSongFile, SONGS_DIR } from '../server.js';
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -402,10 +402,10 @@ test('arrange: section helpers', () => {
 
 // ------------------------------------------------------------------ patches
 
-test('patches: ten starter songs, each already clean and round-trips through cleanPatch', () => {
-    assert.equal(PRESETS.length, 10);
+test('patches: fifteen starter songs, each already clean and round-trips through cleanPatch', () => {
+    assert.equal(PRESETS.length, 15);
     const names = PRESETS.map(p => p.name);
-    assert.equal(new Set(names).size, 10);
+    assert.equal(new Set(names).size, 15);
     for (const preset of PRESETS) {
         const song = clone(preset);
         const cleaned = cleanPatch(clone(preset));
@@ -453,7 +453,7 @@ test('patches: ten starter songs, each already clean and round-trips through cle
                 if (n.type === 'arp') assert.ok(Array.isArray(d.notes) && d.notes.length > 0);
                 if (n.type === 'pianoroll') {
                     assert.ok(Array.isArray(d.notes) && d.notes.length > 0);
-                    assert.ok(d.bars >= 1 && d.bars <= 8);
+                    assert.ok(d.bars >= 1 && d.bars <= MAX_ROLL_BARS);
                 }
             }
         }
@@ -461,7 +461,7 @@ test('patches: ten starter songs, each already clean and round-trips through cle
 });
 
 test('patches: five new songs are distinct, complex and cover new sounds', () => {
-    const fresh = PRESETS.slice(5);
+    const fresh = PRESETS.slice(5, 10);
     assert.deepEqual(fresh.map(p => p.name), ['Temple Of Rings', 'Glass Orchard', 'Clockwork Bazaar', 'Dub Sirens', 'Pocket Galaxy']);
     const prefixes = ['tr_', 'go_', 'cb_', 'ds_', 'pg_'];
     const scales = ['phrygian', 'minor', 'harmonic', 'chromatic', 'major'];
@@ -493,6 +493,57 @@ test('patches: five new songs are distinct, complex and cover new sounds', () =>
     assert.equal(new Set(fresh.map(p => Object.values(p.key).join(':'))).size, 5);
     // each song's section layout is its own shape
     assert.ok(new Set(fresh.map(p => p.sections.map(s => `${s.pat}${s.fill ? 'f' : ''}${s.sweep}`).join('|'))).size >= 4, 'section layouts too similar');
+});
+
+test('patches: five Vice City × Justice soundtrack songs run about a minute and cover every block', () => {
+    const suite = PRESETS.slice(10);
+    assert.deepEqual(suite.map(p => p.name), ['Vice Horizon', 'Neon Verdict', 'Coastline Heat', 'Velvet Sirens', 'Afterglow Heist']);
+    const prefixes = ['vh_', 'nv_', 'cl_', 'vs_', 'ah_'];
+    suite.forEach((p, i) => {
+        assert.ok(p.nodes.every(n => n.id === 'mixer_master' || n.id.startsWith(prefixes[i])), `${p.name}: id prefix mismatch`);
+        const bars = p.sections.reduce((a, s) => a + s.bars, 0);
+        const seconds = bars * 240 / p.bpm;
+        assert.ok(p.nodes.length >= 26 && p.nodes.length <= 32, `${p.name}: ${p.nodes.length} nodes`);
+        assert.ok(p.sections.length >= 5 && p.sections.length <= 7, `${p.name}: ${p.sections.length} sections`);
+        assert.ok(seconds >= 56 && seconds <= 66, `${p.name}: lasts ${seconds.toFixed(1)}s`);
+        assert.equal(p.playSong, false, `${p.name}: starts in LOOP mode`);
+        // all 8 mixer channels carry a cable
+        const chans = p.wires.filter(w => w.to === 'mixer_master').map(w => w.port).sort();
+        assert.deepEqual(chans, ['ch1', 'ch2', 'ch3', 'ch4', 'ch5', 'ch6', 'ch7', 'ch8'], `${p.name}: mixer channels`);
+        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'generator').length >= 6, `${p.name}: needs 6+ generators`);
+        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'effect').length >= 2, `${p.name}: needs 2+ effects`);
+        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'modulator').length >= 3, `${p.name}: needs 3+ modulators`);
+        assert.ok(p.sections.some(s => s.fill), `${p.name}: needs a fill`);
+        assert.ok(p.sections.some(s => s.sweep !== 'none'), `${p.name}: needs a sweep`);
+        assert.ok(p.sections.some(s => s.pat !== 'A'), `${p.name}: needs an alternate-pattern section`);
+        assert.ok(p.nodes.filter(n => n.alt && Object.keys(n.alt).length >= 1).length >= 3, `${p.name}: alts on 3+ blocks`);
+        // no two blocks overlap on the canvas
+        for (let a = 0; a < p.nodes.length; a++) for (let b = a + 1; b < p.nodes.length; b++) {
+            const A = p.nodes[a], B = p.nodes[b];
+            const [aw, ah] = blockSize(A.type), [bw, bh] = blockSize(B.type);
+            const hit = A.x < B.x + bw && B.x < A.x + aw && A.y < B.y + bh && B.y < A.y + ah;
+            assert.ok(!hit, `${p.name}: ${A.id} overlaps ${B.id}`);
+        }
+    });
+    // each song owns at least two block types that no other new song uses
+    const typeUse = new Map();
+    for (const p of suite) for (const t of new Set(p.nodes.map(n => n.type))) typeUse.set(t, (typeUse.get(t) || 0) + 1);
+    for (const p of suite) {
+        const own = [...new Set(p.nodes.map(n => n.type))].filter(t => typeUse.get(t) === 1);
+        assert.ok(own.length >= 2, `${p.name}: only owns ${own.join(',') || 'nothing'}`);
+    }
+    // together the five cover every block type in the app
+    const used = new Set(suite.flatMap(p => p.nodes.map(n => n.type)));
+    assert.equal(used.size, Object.keys(BLOCKS).length, `missing blocks: ${Object.keys(BLOCKS).filter(t => !used.has(t)).join(',')}`);
+    assert.ok(suite.filter(p => p.nodes.some(n => n.type === 'wind')).length >= 3, 'expected winds in 3+ songs');
+    const blown = suite.map(p => p.nodes.filter(n => BLOCKS[n.type]?.blown).map(n => n.type));
+    assert.ok(blown.filter(b => b.length).length >= 3, 'expected blown instruments in 3+ songs');
+    assert.equal(new Set(blown.flat()).size, 3, 'expected flute, kazoo and harmonica across the set');
+    const sweeps = new Set(suite.flatMap(p => p.sections.map(s => s.sweep)));
+    for (const sw of ['lp-in', 'lp-out', 'fade-in', 'fade-out']) assert.ok(sweeps.has(sw), `missing sweep ${sw}`);
+    // distinct tempos and keys
+    assert.equal(new Set(suite.map(p => p.bpm)).size, 5);
+    assert.equal(new Set(suite.map(p => Object.values(p.key).join(':'))).size, 5);
 });
 
 test('patches: preset 1 Jungle Anthem arrangement and air wiring', () => {
