@@ -154,8 +154,14 @@ test('blocks: channelNames names instruments by themselves, not the wind that bl
     const song = clone(PRESETS[0]);
     const names = channelNames(song);
     assert.equal(names.length, 8);
-    assert.equal(names[3], 'FLUTE');   // channel 4 carries the flute that wind blows into
-    assert.equal(names[5], 'OPEN');
+    // Afterglow channels carry, in order: break->filter, bass->filter, harmonica->delay->reverb,
+    // saw chords->reverb, wave->bitcrush->delay, keys->square synth->reverb, kick and hat noise
+    assert.deepEqual(names, ['FILTER', 'FILTER', 'REVERB', 'REVERB', 'DELAY', 'REVERB', 'NOISE', 'NOISE']);
+    // when a blown instrument feeds the mixer directly it is named for the instrument, not the wind
+    const direct = clone(song);
+    direct.wires = direct.wires.filter(w => !(w.to === 'mixer_master' && w.port === 'ch3'));
+    direct.wires.push({ from: 'ah_harmonica', to: 'mixer_master', port: 'ch3' });
+    assert.equal(channelNames(direct)[2], 'HARMONICA');
     // blankSong feeds SYNTH -> DELAY -> mixer ch1, so channel 1 is named for the delay (what reaches the mixer)
     const empty = blankSong();
     assert.deepEqual(channelNames(empty), ['DELAY', 'OPEN', 'OPEN', 'OPEN', 'OPEN', 'OPEN', 'OPEN', 'OPEN']);
@@ -352,19 +358,19 @@ test('arrange: generators follow cabled note sources, otherwise auto-play', () =
     assert.equal(auto[0].srcId, undefined);
 });
 
-test('arrange: upstreamNoteSources walks air sources (notes -> WIND -> FLUTE)', () => {
+test('arrange: upstreamNoteSources walks air sources (notes -> WIND -> HARMONICA)', () => {
     const song = clone(PRESETS[0]);
-    const srcs = upstreamNoteSources(song, 'j_flute').map(n => n.id);
-    assert.deepEqual(srcs, ['j_bass_steps']);
-    assert.deepEqual(upstreamNoteSources(song, 'j_roll').map(n => n.id), []);
+    const srcs = upstreamNoteSources(song, 'ah_harmonica').map(n => n.id);
+    assert.deepEqual(srcs, ['ah_roll_lead']);
+    assert.deepEqual(upstreamNoteSources(song, 'ah_roll_lead').map(n => n.id), []);
     // direct note cable wins
     const song2 = clone(song);
-    song2.wires.push({ from: 'j_roll', to: 'j_flute', port: 'in' });
-    assert.deepEqual(upstreamNoteSources(song2, 'j_flute').map(n => n.id), ['j_roll']);
+    song2.wires.push({ from: 'ah_roll_chords', to: 'ah_harmonica', port: 'in' });
+    assert.deepEqual(upstreamNoteSources(song2, 'ah_harmonica').map(n => n.id), ['ah_roll_chords']);
     // cycles are survived
     const song3 = clone(song);
-    song3.wires.push({ from: 'j_flute', to: 'j_wind', port: 'in' });
-    assert.doesNotThrow(() => upstreamNoteSources(song3, 'j_flute'));
+    song3.wires.push({ from: 'ah_harmonica', to: 'ah_wind', port: 'in' });
+    assert.doesNotThrow(() => upstreamNoteSources(song3, 'ah_harmonica'));
 });
 
 test('arrange: partsGrid follows effects to the mixer and lists section on/off', () => {
@@ -372,16 +378,16 @@ test('arrange: partsGrid follows effects to the mixer and lists section on/off',
     const { rows, sec } = partsGrid(song, 0);
     assert.equal(sec, song.sections[0]);
     const byId = Object.fromEntries(rows.map(r => [r.id, r]));
-    assert.equal(byId.j_bass.channel, 2);
-    assert.equal(byId.j_synth.channel, 3);
-    assert.equal(byId.j_flute.channel, 4);
-    assert.equal(byId.j_wind.channel, null);
-    assert.equal(byId.j_break.channel, 1);
-    // Intro switches synth, wind and flute off
-    assert.equal(byId.j_synth.off, true);
-    assert.equal(byId.j_flute.off, true);
-    assert.equal(byId.j_bass.off, false);
-    // Drop has everything on
+    assert.equal(byId.ah_bass.channel, 2);
+    assert.equal(byId.ah_synth.channel, 4);
+    assert.equal(byId.ah_harmonica.channel, 3);
+    assert.equal(byId.ah_wind.channel, null);
+    assert.equal(byId.ah_break.channel, 1);
+    // Case switches the drums, bass and square keys off
+    assert.equal(byId.ah_synth2.off, true);
+    assert.equal(byId.ah_bass.off, true);
+    assert.equal(byId.ah_harmonica.off, false);
+    // Heist has everything on
     const drop = partsGrid(song, 1);
     assert.ok(drop.rows.every(r => r.off === false));
 });
@@ -402,10 +408,14 @@ test('arrange: section helpers', () => {
 
 // ------------------------------------------------------------------ patches
 
-test('patches: sixteen starter songs, each already clean and round-trips through cleanPatch', () => {
-    assert.equal(PRESETS.length, 16);
+test('patches: seven starter songs, each already clean and round-trips through cleanPatch', () => {
+    assert.equal(PRESETS.length, 7);
     const names = PRESETS.map(p => p.name);
-    assert.equal(new Set(names).size, 16);
+    assert.equal(new Set(names).size, 7);
+    assert.deepEqual(names, [
+        'Afterglow Heist', 'Afterglow Heist (Extended)', 'Midnight Getaway',
+        'Vault Runner', 'Neon Alibi', 'Last Train Caper', 'Blackout Score'
+    ]);
     for (const preset of PRESETS) {
         const song = clone(preset);
         const cleaned = cleanPatch(clone(preset));
@@ -460,53 +470,25 @@ test('patches: sixteen starter songs, each already clean and round-trips through
     }
 });
 
-test('patches: five new songs are distinct, complex and cover new sounds', () => {
-    const fresh = PRESETS.slice(5, 10);
-    assert.deepEqual(fresh.map(p => p.name), ['Temple Of Rings', 'Glass Orchard', 'Clockwork Bazaar', 'Dub Sirens', 'Pocket Galaxy']);
-    const prefixes = ['tr_', 'go_', 'cb_', 'ds_', 'pg_'];
-    const scales = ['phrygian', 'minor', 'harmonic', 'chromatic', 'major'];
-    fresh.forEach((p, i) => {
-        assert.ok(p.nodes.length >= 20, `${p.name}: only ${p.nodes.length} nodes`);
-        assert.ok(p.sections.length >= 5, `${p.name}: only ${p.sections.length} sections`);
-        assert.ok(p.nodes.every(n => n.id === 'mixer_master' || n.id.startsWith(prefixes[i])), `${p.name}: id prefix mismatch`);
-        assert.equal(p.key.scale, scales[i]);
-        assert.equal(p.playSong, false, `${p.name}: starts in LOOP mode`);
-        assert.ok(p.sections.some(s => s.fill), `${p.name}: needs a fill section`);
-        assert.ok(p.sections.some(s => s.sweep !== 'none'), `${p.name}: needs a sweep section`);
-        assert.ok(p.sections.some(s => s.pat !== 'A'), `${p.name}: needs an alternate-pattern section`);
-        assert.ok(p.nodes.filter(n => n.alt && Object.keys(n.alt).length >= 1).length >= 3, `${p.name}: needs alternate patterns on several blocks`);
-        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'generator').length >= 6, `${p.name}: needs at least 6 generators`);
-        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'effect').length >= 2, `${p.name}: needs at least 2 effects`);
-        assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'modulator').length >= 3, `${p.name}: needs at least 3 modulators`);
-    });
-    // the new songs between them cover a wide range of blocks, including winds and blown instruments
-    const used = new Set(fresh.flatMap(p => p.nodes.map(n => n.type)));
-    assert.ok(used.size >= 20, `new songs only use ${used.size} block types`);
-    assert.ok(fresh.filter(p => p.nodes.some(n => n.type === 'wind')).length >= 3, 'expected winds in at least 3 new songs');
-    const blown = fresh.map(p => p.nodes.filter(n => BLOCKS[n.type]?.blown).map(n => n.type));
-    assert.ok(blown.filter(b => b.length).length >= 3, 'expected blown instruments in at least 3 new songs');
-    assert.ok(new Set(blown.flat()).size >= 2, 'expected different blown instruments across new songs');
-    const sweeps = new Set(fresh.flatMap(p => p.sections.map(s => s.sweep)));
-    for (const sw of ['lp-in', 'lp-out', 'fade-out']) assert.ok(sweeps.has(sw), `missing sweep ${sw}`);
-    // distinct keys, tempos and song lengths
-    assert.equal(new Set(fresh.map(p => p.bpm)).size, 5);
-    assert.equal(new Set(fresh.map(p => Object.values(p.key).join(':'))).size, 5);
-    // each song's section layout is its own shape
-    assert.ok(new Set(fresh.map(p => p.sections.map(s => `${s.pat}${s.fill ? 'f' : ''}${s.sweep}`).join('|'))).size >= 4, 'section layouts too similar');
-});
-
-test('patches: five Vice City × Justice soundtrack songs run about a minute and cover every block', () => {
-    const suite = PRESETS.slice(10, 15);
-    assert.deepEqual(suite.map(p => p.name), ['Vice Horizon', 'Neon Verdict', 'Coastline Heat', 'Velvet Sirens', 'Afterglow Heist']);
-    const prefixes = ['vh_', 'nv_', 'cl_', 'vs_', 'ah_'];
+test('patches: five new heist songs carry the Afterglow sound into their own jobs', () => {
+    const suite = PRESETS.slice(2);
+    assert.deepEqual(suite.map(p => p.name), ['Midnight Getaway', 'Vault Runner', 'Neon Alibi', 'Last Train Caper', 'Blackout Score']);
+    const prefixes = ['mg_', 'vr_', 'na_', 'lt_', 'bs_'];
+    const roots = [7, 4, 11, 2, 9];
+    const bpms = [122, 132, 112, 138, 118];
+    const bassModes = ['Growl', 'Acid', '808', 'Reese', 'Hoover'];
+    const leads = ['harmonica', 'flute', 'harmonica', 'flute', 'harmonica'];
     suite.forEach((p, i) => {
         assert.ok(p.nodes.every(n => n.id === 'mixer_master' || n.id.startsWith(prefixes[i])), `${p.name}: id prefix mismatch`);
+        assert.equal(p.key.scale, 'harmonic');
+        assert.equal(p.key.root, roots[i]);
+        assert.equal(p.bpm, bpms[i]);
+        assert.equal(p.playSong, false, `${p.name}: starts in LOOP mode`);
+        assert.equal(p.nodes.length, i === 0 ? 29 : 30, `${p.name}: ${p.nodes.length} nodes`);
+        assert.ok(p.sections.length >= 5 && p.sections.length <= 7, `${p.name}: ${p.sections.length} sections`);
         const bars = p.sections.reduce((a, s) => a + s.bars, 0);
         const seconds = bars * 240 / p.bpm;
-        assert.ok(p.nodes.length >= 26 && p.nodes.length <= 32, `${p.name}: ${p.nodes.length} nodes`);
-        assert.ok(p.sections.length >= 5 && p.sections.length <= 7, `${p.name}: ${p.sections.length} sections`);
-        assert.ok(seconds >= 56 && seconds <= 66, `${p.name}: lasts ${seconds.toFixed(1)}s`);
-        assert.equal(p.playSong, false, `${p.name}: starts in LOOP mode`);
+        assert.ok(seconds >= 60 && seconds <= 78, `${p.name}: lasts ${seconds.toFixed(1)}s`);
         // all 8 mixer channels carry a cable
         const chans = p.wires.filter(w => w.to === 'mixer_master').map(w => w.port).sort();
         assert.deepEqual(chans, ['ch1', 'ch2', 'ch3', 'ch4', 'ch5', 'ch6', 'ch7', 'ch8'], `${p.name}: mixer channels`);
@@ -514,9 +496,29 @@ test('patches: five Vice City × Justice soundtrack songs run about a minute and
         assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'effect').length >= 2, `${p.name}: needs 2+ effects`);
         assert.ok(p.nodes.filter(n => BLOCKS[n.type]?.category === 'modulator').length >= 3, `${p.name}: needs 3+ modulators`);
         assert.ok(p.sections.some(s => s.fill), `${p.name}: needs a fill`);
-        assert.ok(p.sections.some(s => s.sweep !== 'none'), `${p.name}: needs a sweep`);
-        assert.ok(p.sections.some(s => s.pat !== 'A'), `${p.name}: needs an alternate-pattern section`);
+        assert.equal(p.sections[0].sweep, 'lp-in');
+        assert.equal(p.sections[p.sections.length - 1].sweep, 'fade-out');
+        assert.ok(p.sections.some(s => s.sweep === 'lp-out'), `${p.name}: needs an lp-out sweep`);
+        // every pattern letter drives a section and the full-band D section is the climax
+        const pats = new Set(p.sections.map(s => s.pat));
+        for (const pat of ['A', 'B', 'C', 'D']) assert.ok(pats.has(pat), `${p.name}: never plays pattern ${pat}`);
+        assert.ok(p.sections.some(s => s.pat === 'D' && s.off.length === 0 && !s.fill), `${p.name}: needs a full-band pattern-D section`);
         assert.ok(p.nodes.filter(n => n.alt && Object.keys(n.alt).length >= 1).length >= 3, `${p.name}: alts on 3+ blocks`);
+        const altTypes = p.nodes.filter(n => n.alt && Object.keys(n.alt).length).map(n => n.type);
+        for (const t of ['steps', 'pianoroll', 'break', 'wave', 'arp']) assert.ok(altTypes.includes(t), `${p.name}: no alternate ${t} pattern`);
+        // the heist band: chopped break, bass, wind-blown lead, saw chords, wave arp and square keys
+        const types = p.nodes.map(n => n.type);
+        for (const t of ['break', 'bass', 'wind', 'synth', 'wave', 'arp', 'pianoroll', 'keys', 'envelope', 'lfo', 'random']) {
+            assert.ok(types.includes(t), `${p.name}: missing ${t}`);
+        }
+        assert.equal(types.filter(t => t === 'noise').length, 2, `${p.name}: two drum noise voices`);
+        assert.equal(p.nodes.find(n => n.type === 'bass').params.mode, bassModes[i], `${p.name}: bass mode`);
+        const wind = p.nodes.find(n => n.type === 'wind');
+        const lead = p.nodes.find(n => BLOCKS[n.type]?.blown);
+        assert.equal(lead.type, leads[i], `${p.name}: lead voice`);
+        assert.ok(p.wires.some(w => w.from === wind.id && w.to === lead.id), `${p.name}: wind does not blow the lead`);
+        assert.ok(!p.wires.some(w => w.from === wind.id && w.to === 'mixer_master'), `${p.name}: wind wired straight to mixer`);
+        assert.ok(p.wires.some(w => w.from === lead.id), `${p.name}: lead is silent`);
         // no two blocks overlap on the canvas
         for (let a = 0; a < p.nodes.length; a++) for (let b = a + 1; b < p.nodes.length; b++) {
             const A = p.nodes[a], B = p.nodes[b];
@@ -525,25 +527,17 @@ test('patches: five Vice City × Justice soundtrack songs run about a minute and
             assert.ok(!hit, `${p.name}: ${A.id} overlaps ${B.id}`);
         }
     });
-    // each song owns at least two block types that no other new song uses
-    const typeUse = new Map();
-    for (const p of suite) for (const t of new Set(p.nodes.map(n => n.type))) typeUse.set(t, (typeUse.get(t) || 0) + 1);
-    for (const p of suite) {
-        const own = [...new Set(p.nodes.map(n => n.type))].filter(t => typeUse.get(t) === 1);
-        assert.ok(own.length >= 2, `${p.name}: only owns ${own.join(',') || 'nothing'}`);
-    }
-    // together the five cover every block type in the app
-    const used = new Set(suite.flatMap(p => p.nodes.map(n => n.type)));
-    assert.equal(used.size, Object.keys(BLOCKS).length, `missing blocks: ${Object.keys(BLOCKS).filter(t => !used.has(t)).join(',')}`);
-    assert.ok(suite.filter(p => p.nodes.some(n => n.type === 'wind')).length >= 3, 'expected winds in 3+ songs');
-    const blown = suite.map(p => p.nodes.filter(n => BLOCKS[n.type]?.blown).map(n => n.type));
-    assert.ok(blown.filter(b => b.length).length >= 3, 'expected blown instruments in 3+ songs');
-    assert.equal(new Set(blown.flat()).size, 3, 'expected flute, kazoo and harmonica across the set');
-    const sweeps = new Set(suite.flatMap(p => p.sections.map(s => s.sweep)));
-    for (const sw of ['lp-in', 'lp-out', 'fade-in', 'fade-out']) assert.ok(sweeps.has(sw), `missing sweep ${sw}`);
-    // distinct tempos and keys
+    // distinct keys, tempos, swing and section shapes
     assert.equal(new Set(suite.map(p => p.bpm)).size, 5);
     assert.equal(new Set(suite.map(p => Object.values(p.key).join(':'))).size, 5);
+    assert.equal(new Set(suite.map(p => p.swing)).size, 5);
+    assert.equal(new Set(suite.map(p => p.sections.map(s => `${s.name}:${s.bars}:${s.pat}${s.fill ? 'f' : ''}:${s.sweep}`).join('|'))).size, 5, 'section layouts too similar');
+    // the five between them vary the band
+    assert.equal(new Set(suite.map(p => p.nodes.find(n => n.type === 'bass').params.mode)).size, 5, 'bass modes should all differ');
+    assert.equal(new Set(suite.flatMap(p => p.nodes.filter(n => n.type === 'noise').map(n => n.params.mode))).size, 5, 'drum voices too similar');
+    const usedFx = new Set(suite.flatMap(p => p.nodes.filter(n => BLOCKS[n.type]?.category === 'effect').map(n => n.type)));
+    for (const fx of ['filter', 'reverb', 'delay', 'bitcrush']) assert.ok(usedFx.has(fx), `missing effect ${fx}`);
+    assert.ok(usedFx.has('drive') && usedFx.has('butter'), 'expected drive and butter among the effects');
 });
 
 test('patches: Afterglow Heist (Extended) is a longer nine-section cut of the heist', () => {
@@ -597,19 +591,24 @@ test('patches: Afterglow Heist (Extended) is a longer nine-section cut of the he
     }
 });
 
-test('patches: preset 1 Jungle Anthem arrangement and air wiring', () => {
+test('patches: preset 1 Afterglow Heist opens the set with its arrangement and air wiring', () => {
     const song = clone(PRESETS[0]);
-    assert.equal(song.name, 'Jungle Anthem');
-    assert.equal(song.bpm, 170);
-    assert.deepEqual(song.key, { root: 2, scale: 'dorian' });
-    assert.equal(song.sections.length, 4);
-    assert.equal(song.sections[0].sweep, 'fade-in');
+    assert.equal(song.name, 'Afterglow Heist');
+    assert.equal(song.bpm, 126);
+    assert.equal(song.swing, 0.08);
+    assert.deepEqual(song.key, { root: 1, scale: 'harmonic' });
+    assert.equal(song.sections.length, 6);
+    assert.deepEqual(song.sections.map(s => s.name), ['Case', 'Heist', 'Alarm', 'Chase', 'Twist', 'Fade']);
+    assert.equal(song.sections[0].sweep, 'lp-in');
     assert.equal(song.sections[3].fill, true);
-    assert.ok(song.wires.some(w => w.from === 'j_bass_steps' && w.to === 'j_wind'));
-    assert.ok(song.wires.some(w => w.from === 'j_wind' && w.to === 'j_flute'));
-    assert.ok(song.wires.some(w => w.from === 'j_flute' && w.to === 'mixer_master' && w.port === 'ch4'));
-    // the wind has no direct mixer cable: the flute is what reaches the mixer
-    assert.ok(!song.wires.some(w => w.from === 'j_wind' && w.to === 'mixer_master'));
+    assert.equal(song.sections[5].sweep, 'fade-out');
+    assert.ok(song.wires.some(w => w.from === 'ah_roll_lead' && w.to === 'ah_wind'));
+    assert.ok(song.wires.some(w => w.from === 'ah_wind' && w.to === 'ah_harmonica'));
+    assert.ok(song.wires.some(w => w.from === 'ah_harmonica' && w.to === 'ah_delay'));
+    assert.ok(song.wires.some(w => w.from === 'ah_delay' && w.to === 'ah_reverb'));
+    assert.ok(song.wires.some(w => w.from === 'ah_reverb' && w.to === 'mixer_master' && w.port === 'ch3'));
+    // the wind has no direct mixer cable: the harmonica is what reaches the mixer
+    assert.ok(!song.wires.some(w => w.from === 'ah_wind' && w.to === 'mixer_master'));
 });
 
 // ------------------------------------------------------------------ route
@@ -704,7 +703,7 @@ test('engine: mono buffers stay mono', () => {
 // ------------------------------------------------------------------ server
 
 test('server: safeSongFile keeps names inside songs/ and always ends in .json', () => {
-    assert.equal(safeSongFile('Jungle Anthem'), 'Jungle Anthem.json');
+    assert.equal(safeSongFile('Afterglow Heist'), 'Afterglow Heist.json');
     assert.equal(safeSongFile('  My Song.json  '), 'My Song.json');
     assert.equal(safeSongFile('../../etc/passwd'), '_.._etc_passwd.json');
     assert.ok(!safeSongFile('..\\..\\windows\\system32').includes('\\'));

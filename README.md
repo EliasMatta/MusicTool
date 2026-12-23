@@ -96,7 +96,7 @@ npm test
     generator, so delay and reverb tails ring on.
 - **Transport & top bar** — PLAY / STOP, TEMPO, SWING, KEY (root + scale),
   SONG name, 7-seg active-time clock with BAR readout, STANDBY / LIMIT lamps.
-  STARTER loads one of the sixteen starter songs (the button always shows the
+  STARTER loads one of the seven starter songs (the button always shows the
   current song's name), UNDO / REDO step through history, OPEN loads `songs/`
   or a local `.json`, SAVE writes to `songs/` or downloads, EXPORT renders a
   16-bit stereo WAV. MIDI, REC and GLOW are remembered between visits.
@@ -111,30 +111,23 @@ npm test
 
 | # | Song | BPM | Key | What it is |
 | --- | --- | --- | --- | --- |
-| 1 | Jungle Anthem | 170 | D dorian | Classic jungle workout: breakbeat, acid bass, Wind → Flute, sweeps and fills. |
-| 2 | Cyber Chiptune | 140 | C major | Pulse lead, wave arps, bass and a piano roll through delay and drive. |
-| 3 | Ambient Voids | 65 | F dorian | Twin pads and rolls drifting through reverb and delay with Wind and LFO. |
-| 4 | 8-Bit Breakbeat | 160 | A minor | Roll-driven kick / snare / hat noise drums, synth, bass and wave arps. |
-| 5 | Neon Rain | 125 | D pentatonic | Arp → wave → delay, chords, pad through reverb, synth and a Heart modulator. |
-| 6 | Temple Of Rings | 102 | E phrygian | Ritual procession in five sections: break through drive, Acid bass, arp → wave → bitcrush → delay, roll → Wind → Harmonica, crackle and siren noise, sweeps and fills. |
-| 7 | Glass Orchard | 92 | B minor | Bell-like pad GLASS, arp → wave → filter → delay, roll → Wind → Kazoo, roll → 808 bass, kick and hat in six sections. |
-| 8 | Clockwork Bazaar | 148 | G harmonic minor | Mechanical zap / crush percussion, pulse lead through delay, FM bass steps, six sections with fills and sweeps. |
-| 9 | Dub Sirens | 76 | C chromatic | Dub sub-bass, off-beat chords through delay + reverb, roll → Wind → Harmonica, siren and crackle noise in six sections. |
-| 10 | Pocket Galaxy | 118 | A major | Bright space chiptune: roll → Wind → Kazoo → bitcrush → delay, growl bass steps, synth, snare through drive, six sections. |
-| 11 | Vice Horizon | 100 | F# minor | Vice City night drive × Justice: four-on-the-floor kick, FM bass breathing with a Heart, warm SAW chords, pitch-sliding lead, glassy arps and wind sighs, 27 blocks over five sections (~0:58). |
-| 12 | Neon Verdict | 118 | G phrygian | Tense neon chase: broken kick, acid bass through butter, chip pulse lead, dark SAW chords, phrygian wave arp and a filtered wind drone, 26 blocks over six sections (~0:57). |
-| 13 | Coastline Heat | 120 | A dorian | Breezy coastal house: four-on-the-floor kick, claps, hats and shaker metal, square bass through filter + drive, offbeat chord stabs, Wind → Kazoo hook and bright wave arp, 27 blocks over six sections (1:00). |
-| 14 | Velvet Sirens | 96 | G# minor | Slow-burn noir: three piano rolls, TRI keys, sub bass, CHOIR pad, chord stabs, Wind → Flute lead, siren and crackle noise, tape-echo arps, 26 blocks over six sections (1:00). |
-| 15 | Afterglow Heist | 126 | C# harmonic | Cinematic heist: chopped break through filter, growling bass, Wind → Harmonica lead, saw string chords, tense wave arp, square keys and a quiet reinforced kick/hat, 28 blocks over six sections (~0:57). |
-| 16 | Afterglow Heist (Extended) | 126 | C# harmonic | The long cut of Afterglow Heist: nine sections (Case → Heist → Alarm → Chase → Twist → Heist II → Getaway → Glow → Fade), new pattern-D lead, chord lift, arp and growl bass, new wave-table timbres and a driven saw-chord stack, 29 blocks (~1:43). |
+| 1 | Afterglow Heist | 126 | C# harmonic | Cinematic heist: chopped break through filter, growling bass, Wind → Harmonica lead, saw string chords, tense wave arp, square keys and a quiet reinforced kick/hat, 28 blocks over six sections (~0:57). |
+| 2 | Afterglow Heist (Extended) | 126 | C# harmonic | The long cut of Afterglow Heist: nine sections (Case → Heist → Alarm → Chase → Twist → Heist II → Getaway → Glow → Fade), new pattern-D lead, chord lift, arp and growl bass, new wave-table timbres and a driven saw-chord stack, 29 blocks (~1:43). |
+| 3 | Midnight Getaway | 122 | G harmonic | Night-drive getaway: chopped break and snare, growl bass, Wind → Harmonica hook, saw string chords, glassy wave arp and square keys over seven sections (~1:11). |
+| 4 | Vault Runner | 132 | E harmonic | Taut vault break: chopped break and clap, acid bass, Wind → Flute lead, driven saw chords, bright wave arp and square keys over seven sections (~1:05). |
+| 5 | Neon Alibi | 112 | B harmonic | Smoky, heavy-swing back-room alibi: break and clap, 808 bass through a butter pad, Wind → Harmonica lead, dark saw chords, slow wave arp and 7th keys over seven sections (~1:13). |
+| 6 | Last Train Caper | 138 | D harmonic | Fast, tight train heist: rushing break and hats, Reese bass, Wind → Flute lead, driven saw chords, bright wave arp and square keys over seven sections (~1:06). |
+| 7 | Blackout Score | 118 | A harmonic | The darkest cut: shuffled break and metallic shaker, Hoover bass, Wind → Harmonica lead, driven saw chords, glassy wave arp and square keys over seven sections (~1:13). |
 
 Every starter song round-trips through `cleanPatch` unchanged and each uses
-its own arrangement, patterns B–D, fills and sweeps. Songs 6–16 are long-form
-multi-section pieces. 11–15 were built as a Vice City × Justice soundtrack
-set — each uses all eight mixer channels, a different combination of blocks
-(together covering every block type in the studio) and runs about a minute.
-16 is the extended version of 15: same key, tempo and band, nearly twice as
-long, with new sections and variations.
+its own arrangement, patterns B–D, fills and sweeps. All seven are long-form
+multi-section pieces: Afterglow Heist opens the set, Afterglow Heist
+(Extended) is its long cut — same key, tempo and band, nine sections and
+nearly twice as long, with a driven saw-chord stack and new pattern
+variations — and songs 3–7 are five sibling heists in the same harmonic-minor
+breakbeat vein. Each sibling has its own key, tempo, swing, bass voice, drum
+pair, blown lead, effects chain, section names and pattern variations, and
+all seven use all eight mixer channels.
 
 ### Mix and sound
 
@@ -165,7 +158,7 @@ modulators can be wired to knobs or effects and the engine updates them live.
 | --- | --- |
 | `index.html`, `style.css` | App shell and VFD styling (glow, scanlines, bloom). |
 | `js/blocks.js` | Block definitions, scales, sounds, cable rules, `cleanPatch`. |
-| `js/patches.js` | The sixteen starter songs. |
+| `js/patches.js` | The seven starter songs. |
 | `js/arrange.js` | Pattern resolution, note generation, parts grid. |
 | `js/engine.js` | Web Audio synth graph, voices, sequencer, live player, offline WAV render. |
 | `js/audio.js` | Live audio service wrapper (play/stop/preview, UI state, meters). |
