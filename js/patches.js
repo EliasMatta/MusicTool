@@ -1,26 +1,45 @@
-// js/patches.js - 10 Starter songs / music presets.
+// js/patches.js - 16 starter songs. Every song is arranged as a small band:
+// a few clear roles (drums, bass, harmony, lead), parts resting in intros,
+// breaks and outros, and calm gain staging all the way to the mixer.
 
-import { defaultChannels, freeChannel, degreeToMidi, cleanPatch, defaultStepsData, defaultPianoRollData, defaultBreakData, defaultArpData } from './blocks.js';
+import { BLOCKS, defaultChannels, degreeToMidi, cleanPatch, defaultWaveTable } from './blocks.js';
 
-function mixer(x, y, levels = []) {
+// ---------------------------------------------------------------- builders
+
+// Full parameter object with defaults, then overrides. cleanPatch keeps every knob,
+// so presets built this way round-trip byte-for-byte.
+function P(type, overrides = {}) {
+    const out = {};
+    for (const [k, def] of Object.entries(BLOCKS[type]?.params || {})) {
+        out[k] = overrides[k] !== undefined ? overrides[k] : def.default;
+    }
+    return out;
+}
+
+function node(id, type, overrides = {}, data) {
+    const n = { id, type, x: 0, y: 0, params: P(type, overrides) };
+    if (data !== undefined) n.data = data;
+    return n;
+}
+
+const alt = (n, pat, data) => { (n.alt || (n.alt = {}))[pat] = data; return n; };
+const params = (type, overrides = {}) => P(type, overrides);
+
+// Mixer: master is the overall level, levels is per-channel loudness (0..1).
+function mixer(x, y, levels = [], master = 0.86) {
     const channels = defaultChannels();
     channels.forEach((c, i) => { if (levels[i] !== undefined) c.level = levels[i]; });
-    return { id: 'mixer_master', type: 'out', x, y, params: { master: 0.82 }, data: { channels } };
+    return { id: 'mixer_master', type: 'out', x, y, params: { master }, data: { channels } };
 }
 
-function roll(id, x, y, key, notes, bars = 1) {
-    const base = defaultPianoRollData(key);
-    return { id, type: 'pianoroll', x, y, params: { lockKey: 1, pitch: 0 }, data: { bars, notes: notes || base.notes } };
-}
-
-function steps(id, x, y, key, steps) {
-    const base = defaultStepsData(key);
-    return { id, type: 'steps', x, y, params: { pitch: 0, gate: 0.8, accent: 0.5 }, data: { steps: steps || base.steps } };
-}
-
-// Build a melodic line from degrees: [[step, len, degree, vel], ...]
+// Build a melodic line from scale degrees: [[step, len, degree, vel], ...]
 function line(key, defs, octave = 0) {
     return defs.map(([s, l, deg, v]) => [s, l, degreeToMidi(key.root, key.scale, deg, octave), v]);
+}
+
+// Build a line from explicit MIDI numbers: [[step, len, midi, vel], ...]
+function midiLine(defs) {
+    return defs.map(([s, l, m, v]) => [s, l, m, v]);
 }
 
 // Two bars joined: the second list is offset by one bar (16 sixteenths).
@@ -29,13 +48,21 @@ function twoBars(key, a, b, octave = 0) {
 }
 
 // 16-step pattern from sparse hits: [[step, degree, vel?, slide?, octave?], ...]
-// Unlisted steps rest. Degree is resolved in the song key.
 function stepHits(key, hits, octave = 0) {
     const rows = Array.from({ length: 16 }, () => [0, degreeToMidi(key.root, key.scale, 0, octave), 0, 0]);
     for (const [s, deg, vel = 0.8, slide = 0, oct = 0] of hits) {
         if (s >= 0 && s < 16) {
             rows[s] = [1, degreeToMidi(key.root, key.scale, deg, octave + oct), vel, slide ? 1 : 0];
         }
+    }
+    return rows;
+}
+
+// 16-step pattern from explicit MIDI hits: [[step, midi, vel?, slide?], ...]
+function midiHits(hits) {
+    const rows = Array.from({ length: 16 }, () => [0, 60, 0, 0]);
+    for (const [s, m, vel = 0.8, slide = 0] of hits) {
+        if (s >= 0 && s < 16) rows[s] = [1, m, vel, slide ? 1 : 0];
     }
     return rows;
 }
@@ -76,6 +103,29 @@ function chordBars(key, bars, octave = 0) {
     return out;
 }
 
+// Chord hits from explicit MIDI note arrays: bars = [[[step, len, [midi, ...], vel?], ...], ...]
+function midiChordBars(bars) {
+    const out = [];
+    bars.forEach((hits, b) => {
+        for (const [s, l, notes, v = 0.8] of hits) {
+            notes.forEach((m, i) => out.push([b * 16 + s, l, m, Math.max(0.2, v - i * 0.035)]));
+        }
+    });
+    return out;
+}
+
+const roll = (id, notes, bars = 1) => node(id, 'pianoroll', { lockKey: 1, pitch: 0 }, { bars, notes });
+const steps = (id, rows, overrides = {}) => node(id, 'steps', { pitch: 0, gate: 0.8, accent: 0.5, ...overrides }, { steps: rows });
+const arp = (id, notes, overrides = {}) => node(id, 'arp', { mode: 'Up-Down', rate: '1/16', octaves: 1, gate: 0.6, ...overrides }, { notes });
+const noise = (id, mode, overrides = {}, pattern = null) => node(id, 'noise', { mode, ...overrides }, pattern ? { pattern } : undefined);
+const brk = (id, slices, overrides = {}) => node(id, 'break', { speed: 1, pitch: 0, crunch: 0.2, level: 0.76, ...overrides }, { slices });
+const wave = (id, shape, overrides = {}) => node(id, 'wave', { table: 3, pitch: 0, level: 0.6, ...overrides }, { table: shape ? tableOf(shape) : defaultWaveTable().table });
+
+const W = (from, to, port = 'in') => ({ from, to, port });
+const M = (from, ch) => ({ from, to: 'mixer_master', port: 'ch' + ch });
+const PM = (from, to, knob, port = 'in') => ({ from, to, port });
+const MOD = (from, to, knob) => ({ from, to, port: 'p:' + knob });
+
 // Exact block sizes drawn on the canvas (mirrors layoutOf in canvas.js).
 export function blockSize(type) {
     switch (type) {
@@ -114,55 +164,77 @@ function packColumns(columns, opt = {}) {
     }
     return out;
 }
+const layout = (columns) => packColumns(columns, { x0: 30, y0: 30, colGap: 46, rowGap: 22 });
+
+// Drum pattern helper: 16 numbers, 0 = rest, value = velocity.
+const dp = (...v) => v;
 
 export const PRESETS = (() => {
-    const k1 = { root: 2, scale: 'dorian' };     // D dorian
-    const k2 = { root: 0, scale: 'major' };      // C major
-    const k3 = { root: 5, scale: 'dorian' };     // F dorian
-    const k4 = { root: 9, scale: 'minor' };      // A minor
-    const k5 = { root: 2, scale: 'pentatonic' }; // D pentatonic
+    const k1 = { root: 2, scale: 'dorian' };      // D dorian
+    const k2 = { root: 0, scale: 'major' };       // C major
+    const k3 = { root: 5, scale: 'dorian' };      // F dorian
+    const k4 = { root: 9, scale: 'minor' };       // A minor
+    const k5 = { root: 2, scale: 'pentatonic' };  // D pentatonic
+    const k6 = { root: 4, scale: 'phrygian' };    // E phrygian
+    const k7 = { root: 11, scale: 'minor' };      // B minor
+    const k8 = { root: 7, scale: 'harmonic' };    // G harmonic minor
+    const k9 = { root: 0, scale: 'chromatic' };   // C chromatic
+    const k10 = { root: 9, scale: 'major' };      // A major
+    const k11 = { root: 6, scale: 'minor' };      // F# minor
+    const k12 = { root: 7, scale: 'phrygian' };   // G phrygian
+    const k13 = { root: 9, scale: 'dorian' };     // A dorian
+    const k14 = { root: 8, scale: 'minor' };      // G# minor
+    const k15 = { root: 1, scale: 'harmonic' };   // C# harmonic minor
 
     const list = [];
 
     // 1 ------------------------------------------------------------ Jungle Anthem
     {
         const key = k1;
-        const melody = line(key, [
-            [0, 2, 0, 0.95], [2, 1, 2, 0.75], [3, 1, 4, 0.85], [4, 2, 3, 0.9], [6, 1, 2, 0.75], [7, 1, 1, 0.7],
-            [8, 2, 4, 0.95], [10, 1, 5, 0.8], [11, 1, 4, 0.8], [12, 2, 2, 0.85], [14, 1, 3, 0.8], [15, 1, 4, 0.85]
-        ]);
-        const bassSteps = defaultStepsData(key);
-        // driving jungle bass rhythm: steps 0,2,3, 6, 8, 10,11, 14
-        bassSteps.steps = bassSteps.steps.map((s, i) => [([0, 2, 3, 6, 8, 10, 11, 14].includes(i) ? 1 : 0), s[1], i === 0 || i === 8 ? 1 : 0.8, 0]);
-        const windSteps = { steps: Array.from({ length: 16 }, (_, i) => [(i % 4 === 0 ? 1 : 0), degreeToMidi(key.root, key.scale, i % 4 === 0 ? 0 : (i % 4 === 2 ? 4 : 0), 1), 0.8, 0]) };
+        const rollNode = roll('j_roll', line(key, [
+            [0, 2, 0, 0.9], [2, 1, 2, 0.72], [3, 1, 4, 0.82], [4, 2, 3, 0.84],
+            [6, 1, 2, 0.7], [8, 1, 4, 0.86], [9, 1, 5, 0.74], [10, 2, 6, 0.88],
+            [12, 2, 4, 0.8], [14, 1, 3, 0.74], [15, 1, 2, 0.76]
+        ]));
+        alt(rollNode, 'B', { bars: 1, notes: line(key, [
+            [0, 4, 4, 0.82], [4, 2, 3, 0.72], [6, 2, 2, 0.74],
+            [8, 4, 0, 0.84], [12, 2, 2, 0.72], [14, 2, 3, 0.76]
+        ]) });
+
+        const bassStepsNode = steps('j_bass_steps', stepHits(key, [
+            [0, 0, 1.0], [2, 0, 0.8], [3, 2, 0.84], [5, 4, 0.86], [6, 2, 0.82],
+            [8, 0, 0.96], [10, 3, 0.84], [11, 4, 0.86], [13, 2, 0.8], [14, 5, 0.84], [15, 4, 0.82]
+        ]), { gate: 0.9 });
+        alt(bassStepsNode, 'B', { steps: stepHits(key, [
+            [0, 0, 0.86], [4, 4, 0.82], [6, 3, 0.76], [8, 2, 0.82], [12, 4, 0.84], [14, 5, 0.78]
+        ]) });
+
+        const jRoll = rollNode;
+        const jSteps = bassStepsNode;
+        const jSynth = node('j_synth', 'synth', {
+            voice: 'MONO', wave: 'SQUARE', detune: 0.18, cutoff: 0.44, peak: 0.24, opens: 0.42,
+            pitch: 0, glide: 0.08, attack: 0.008, decay: 0.2, sustain: 0.32, release: 0.16, level: 0.62
+        });
+        const jDelay = node('j_delay', 'delay', { feedback: 0.32, time: 0.28, mix: 0.24 });
+        const jBass = node('j_bass', 'bass', { mode: 'Reese', tone: 0.44, det: 0.26, glide: 0.12, cutoff: 0.52, level: 0.72 });
+        const jButter = node('j_butter', 'butter', { fat: 0.42, mix: 0.5, level: 0.72 });
+        const jBreak = brk('j_break', [0, 2, 2, 2, 1, 2, 2, 6, 0, 2, 2, 2, 1, 2, 2, 6], { crunch: 0.22, level: 0.78 });
+        const jWind = node('j_wind', 'wind', { pucker: 0.32, gusts: 0.35, tone: 0.5, pitch: 0, attack: 0.05, release: 0.25, level: 0.56 });
+        const jFlute = node('j_flute', 'flute', { tone: 0.5, breath: 0.16, level: 0.66 });
+
         list.push(cleanPatch({
             name: 'Jungle Anthem', bpm: 170, swing: 0.15, key,
-            nodes: [
-                roll('j_roll', 40, 30, key, melody.slice(0, 8)),
-                roll('j_roll_b', 40, 300, key, line(key, [
-                    [0, 1, 0, 0.9], [2, 2, 4, 0.95], [4, 1, 3, 0.8], [6, 2, 5, 0.95], [8, 1, 4, 0.85], [10, 2, 6, 0.95], [12, 1, 5, 0.8], [14, 2, 4, 0.9]
-                ])),
-                steps('j_bass_steps', 40, 590, key, bassSteps.steps),
-                { id: 'j_synth', type: 'synth', x: 340, y: 24, params: { voice: 'MONO', wave: 'SQUARE', detune: 0.25, cutoff: 0.58, peak: 0.35, opens: 0.55, pitch: 0, glide: 0.12, attack: 0.01, decay: 0.22, sustain: 0.35, release: 0.18, level: 0.72 } },
-                { id: 'j_delay', type: 'delay', x: 650, y: 40, params: { feedback: 0.42, time: 0.31, mix: 0.28 } },
-                { id: 'j_bass', type: 'bass', x: 340, y: 330, params: { mode: 'Reese', tone: 0.5, det: 0.35, glide: 0.15, cutoff: 0.62, level: 0.85 } },
-                { id: 'j_butter', type: 'butter', x: 650, y: 344, params: { fat: 0.55, mix: 0.7, level: 0.8 } },
-                { id: 'j_break', type: 'break', x: 340, y: 606, params: { speed: 1, pitch: 0, crunch: 0.35, level: 0.9 }, data: defaultBreakData() },
-                { id: 'j_wind', type: 'wind', x: 650, y: 560, params: { pucker: 0.45, gusts: 0.5, tone: 0.62, pitch: 0, attack: 0.08, release: 0.35, level: 0.7 } },
-                { id: 'j_flute', type: 'flute', x: 930, y: 610, params: { tone: 0.65, breath: 0.3, level: 0.72 } },
-                mixer(1240, 300, [0.82, 0.8, 0.72, 0.66])
-            ],
+            nodes: layout([
+                [jRoll, jSteps],
+                [jSynth, jBass, jBreak, jWind],
+                [jDelay, jButter, jFlute],
+                [mixer(0, 0, [0.52, 0.4, 0.34, 0.4], 0.8)]
+            ]),
             wires: [
-                { from: 'j_roll', to: 'j_synth', port: 'in' },
-                { from: 'j_synth', to: 'j_delay', port: 'in' },
-                { from: 'j_delay', to: 'mixer_master', port: 'ch3' },
-                { from: 'j_bass_steps', to: 'j_bass', port: 'in' },
-                { from: 'j_bass', to: 'j_butter', port: 'in' },
-                { from: 'j_butter', to: 'mixer_master', port: 'ch2' },
-                { from: 'j_break', to: 'mixer_master', port: 'ch1' },
-                { from: 'j_bass_steps', to: 'j_wind', port: 'in' },
-                { from: 'j_wind', to: 'j_flute', port: 'in' },
-                { from: 'j_flute', to: 'mixer_master', port: 'ch4' }
+                W('j_roll', 'j_synth'), W('j_synth', 'j_delay'), M('j_delay', 3),
+                W('j_bass_steps', 'j_bass'), W('j_bass', 'j_butter'), M('j_butter', 2),
+                M('j_break', 1),
+                W('j_bass_steps', 'j_wind'), W('j_wind', 'j_flute'), M('j_flute', 4)
             ],
             sections: [
                 { name: 'Intro', bars: 4, off: ['j_synth', 'j_wind', 'j_flute'], pat: 'A', fill: false, sweep: 'fade-in' },
@@ -177,45 +249,49 @@ export const PRESETS = (() => {
     // 2 ------------------------------------------------------------ Cyber Chiptune
     {
         const key = k2;
-        const melody = line(key, [
-            [0, 1, 4, 0.9], [1, 1, 5, 0.8], [2, 2, 6, 0.95], [4, 1, 5, 0.8], [5, 1, 4, 0.8], [6, 2, 2, 0.9],
-            [8, 1, 4, 0.9], [9, 1, 6, 0.85], [10, 2, 7, 0.95], [12, 1, 6, 0.85], [13, 1, 5, 0.8], [14, 2, 4, 0.9]
+        const melodyA = line(key, [
+            [0, 1, 4, 0.9], [1, 1, 5, 0.8], [2, 2, 6, 0.86], [4, 1, 5, 0.8], [5, 1, 4, 0.78],
+            [6, 2, 2, 0.82], [8, 1, 4, 0.88], [9, 1, 6, 0.82], [10, 2, 7, 0.9],
+            [12, 1, 6, 0.8], [13, 1, 5, 0.76], [14, 2, 4, 0.84]
         ]);
         const melodyB = line(key, [
-            [0, 2, 7, 0.95], [2, 1, 6, 0.8], [3, 1, 5, 0.8], [4, 2, 4, 0.9], [6, 1, 2, 0.8], [7, 1, 4, 0.85],
-            [8, 2, 5, 0.9], [10, 1, 6, 0.85], [11, 1, 7, 0.9], [12, 4, 0, 0.95]
+            [0, 2, 7, 0.9], [2, 1, 6, 0.8], [3, 1, 5, 0.78], [4, 2, 4, 0.84], [6, 1, 2, 0.76],
+            [7, 1, 4, 0.8], [8, 2, 5, 0.86], [10, 1, 6, 0.8], [11, 1, 5, 0.78], [12, 4, 0, 0.9]
         ]);
-        const rollA = roll('c_roll', 40, 40, key, melody);
-        rollA.alt = { B: { bars: 1, notes: melodyB } };
-        const stepsData = defaultStepsData(key);
-        stepsData.steps = stepsData.steps.map((s, i) => [([0, 2, 4, 6, 8, 10, 12, 13, 14].includes(i) ? 1 : 0), s[1], i % 4 === 0 ? 0.95 : 0.78, 0]);
-        const arp = { id: 'c_arp', type: 'arp', x: 40, y: 610, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.6 }, data: { notes: [degreeToMidi(key.root, key.scale, 0, 0), degreeToMidi(key.root, key.scale, 2, 0), degreeToMidi(key.root, key.scale, 4, 0), degreeToMidi(key.root, key.scale, 6, 0)] } };
+        const cRoll = roll('c_roll', melodyA);
+        alt(cRoll, 'B', { bars: 1, notes: melodyB });
+        const cSteps = steps('c_steps', stepHits(key, [
+            [0, 0, 0.95], [2, 0, 0.78], [4, 4, 0.84], [6, 2, 0.78],
+            [8, 0, 0.9], [10, 4, 0.82], [12, 2, 0.8], [14, 3, 0.8]
+        ]), { gate: 0.78 });
+        alt(cSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.92], [3, 0, 0.78], [4, 4, 0.82], [6, 2, 0.78],
+            [8, 0, 0.9], [10, 4, 0.82], [11, 4, 0.72], [14, 2, 0.78]
+        ]) });
+        const cArp = arp('c_arp', arpNotes(key, [0, 2, 4, 6]), { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.55 });
+
+        const cPulse = node('c_pulse', 'pulse', { width: 0.25, pitch: 0, level: 0.68 });
+        const cDelay = node('c_delay', 'delay', { feedback: 0.3, time: 0.22, mix: 0.2 });
+        const cBass = node('c_bass', 'bass', { mode: 'Square', tone: 0.5, det: 0.05, glide: 0, cutoff: 0.52, level: 0.76 });
+        const cDrive = node('c_drive', 'drive', { gain: 0.32, tone: 0.52, mix: 0.45 });
+        const cWave = wave('c_wave', [8, 11, 13, 14, 15, 14, 12, 10, 8, 6, 5, 4, 6, 9, 12, 14], { table: 6, pitch: 0, level: 0.5 });
+
         list.push(cleanPatch({
             name: 'Cyber Chiptune', bpm: 140, swing: 0.06, key,
-            nodes: [
-                rollA,
-                steps('c_steps', 40, 340, key, stepsData.steps),
-                arp,
-                { id: 'c_pulse', type: 'pulse', x: 340, y: 42, params: { width: 0.25, pitch: 0, level: 0.8 } },
-                { id: 'c_delay', type: 'delay', x: 650, y: 52, params: { feedback: 0.38, time: 0.26, mix: 0.26 } },
-                { id: 'c_bass', type: 'bass', x: 340, y: 330, params: { mode: 'Square', tone: 0.55, det: 0.05, glide: 0.0, cutoff: 0.62, level: 0.85 } },
-                { id: 'c_drive', type: 'drive', x: 650, y: 344, params: { gain: 0.35, tone: 0.6, mix: 0.6 } },
-                { id: 'c_wave', type: 'wave', x: 340, y: 600, params: { table: 5, pitch: 12, level: 0.62 } },
-                mixer(1240, 300, [0.8, 0.78, 0.62])
-            ],
+            nodes: layout([
+                [cRoll, cSteps, cArp],
+                [cPulse, cBass, cWave],
+                [cDelay, cDrive],
+                [mixer(0, 0, [0.72, 0.72, 0.5], 0.86)]
+            ]),
             wires: [
-                { from: 'c_roll', to: 'c_pulse', port: 'in' },
-                { from: 'c_pulse', to: 'c_delay', port: 'in' },
-                { from: 'c_delay', to: 'mixer_master', port: 'ch1' },
-                { from: 'c_steps', to: 'c_bass', port: 'in' },
-                { from: 'c_bass', to: 'c_drive', port: 'in' },
-                { from: 'c_drive', to: 'mixer_master', port: 'ch2' },
-                { from: 'c_arp', to: 'c_wave', port: 'in' },
-                { from: 'c_wave', to: 'mixer_master', port: 'ch3' }
+                W('c_roll', 'c_pulse'), W('c_pulse', 'c_delay'), M('c_delay', 1),
+                W('c_steps', 'c_bass'), W('c_bass', 'c_drive'), M('c_drive', 2),
+                W('c_arp', 'c_wave'), M('c_wave', 3)
             ],
             sections: [
                 { name: 'Loop', bars: 4, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Answer', bars: 4, off: ['c_arp'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Answer', bars: 4, off: [], pat: 'B', fill: false, sweep: 'none' },
                 { name: 'Full', bars: 8, off: [], pat: 'A', fill: true, sweep: 'none' }
             ],
             at: 0, playSong: false
@@ -225,40 +301,42 @@ export const PRESETS = (() => {
     // 3 ------------------------------------------------------------ Ambient Voids
     {
         const key = k3;
-        const padA = roll('a_roll', 40, 40, key, line(key, [
-            [0, 6, 0, 0.8], [6, 2, 2, 0.7], [8, 6, 4, 0.82], [14, 2, 5, 0.7]
-        ], 0));
-        padA.data.bars = 1;
-        const padB = roll('a_roll2', 40, 350, key, line(key, [
-            [0, 4, 3, 0.72], [4, 4, 5, 0.76], [8, 4, 4, 0.7], [12, 4, 2, 0.74]
-        ], -1));
+        const aRoll = roll('a_roll', padBars(key, [[0, 2, 4], [3, 5, 7]]), 2);
+        const aRoll2 = roll('a_roll2', line(key, [
+            [0, 6, 7, 0.66], [8, 4, 4, 0.62], [16, 6, 6, 0.68], [24, 6, 4, 0.62],
+            [32, 8, 7, 0.66], [40, 6, 5, 0.62], [48, 6, 4, 0.64], [56, 6, 3, 0.6]
+        ], 1), 4);
+        const aPad = node('a_pad', 'pad', {
+            mode: 'CHOIR', bright: 0.38, spread: 0.8, motion: 0.42, shimmer: 0.3, pitch: 0,
+            attack: 1.6, release: 2.4, level: 0.8
+        });
+        const aReverb = node('a_reverb', 'reverb', { length: 0.82, dark: 0.58, mix: 0.4 });
+        const aPad2 = node('a_pad2', 'pad', {
+            mode: 'WARM', bright: 0.3, spread: 0.7, motion: 0.38, shimmer: 0.18, pitch: 0,
+            attack: 1.8, release: 3.0, level: 0.74
+        });
+        const aDelay = node('a_delay', 'delay', { feedback: 0.45, time: 0.5, mix: 0.3 });
+        const aReverb2 = node('a_reverb2', 'reverb', { length: 0.72, dark: 0.52, mix: 0.32 });
+        const aWind = node('a_wind', 'wind', { pucker: 0.45, gusts: 0.6, tone: 0.42, pitch: -5, attack: 1.0, release: 2.0, level: 0.66 });
+        const aLfo = node('a_lfo', 'lfo', { rate: 0.2, depth: 0.18, shape: 'SINE' });
+
         list.push(cleanPatch({
             name: 'Ambient Voids', bpm: 65, swing: 0, key,
-            nodes: [
-                padA, padB,
-                { id: 'a_pad', type: 'pad', x: 340, y: 24, params: { mode: 'CHOIR', bright: 0.42, spread: 0.75, motion: 0.5, shimmer: 0.5, pitch: 0, attack: 1.4, release: 2.8, level: 0.78 } },
-                { id: 'a_reverb', type: 'reverb', x: 650, y: 40, params: { length: 0.85, dark: 0.55, mix: 0.55 } },
-                { id: 'a_pad2', type: 'pad', x: 340, y: 320, params: { mode: 'WARM', bright: 0.35, spread: 0.65, motion: 0.45, shimmer: 0.25, pitch: 0, attack: 1.8, release: 3.2, level: 0.72 } },
-                { id: 'a_delay', type: 'delay', x: 650, y: 366, params: { feedback: 0.55, time: 0.52, mix: 0.4 } },
-                { id: 'a_reverb2', type: 'reverb', x: 930, y: 370, params: { length: 0.7, dark: 0.45, mix: 0.45 } },
-                { id: 'a_wind', type: 'wind', x: 340, y: 630, params: { pucker: 0.55, gusts: 0.7, tone: 0.5, pitch: -5, attack: 0.8, release: 2.0, level: 0.55 } },
-                { id: 'a_lfo', type: 'lfo', x: 660, y: 660, params: { rate: 0.25, depth: 0.6, shape: 'SINE' } },
-                mixer(1250, 250, [0.78, 0.72, 0.4])
-            ],
+            nodes: layout([
+                [aRoll, aRoll2, aLfo],
+                [aPad, aPad2, aWind],
+                [aReverb, aDelay],
+                [aReverb2],
+                [mixer(0, 0, [0.95, 0.86, 0.68], 0.93)]
+            ]),
             wires: [
-                { from: 'a_roll', to: 'a_pad', port: 'in' },
-                { from: 'a_pad', to: 'a_reverb', port: 'in' },
-                { from: 'a_reverb', to: 'mixer_master', port: 'ch1' },
-                { from: 'a_roll2', to: 'a_pad2', port: 'in' },
-                { from: 'a_pad2', to: 'a_delay', port: 'in' },
-                { from: 'a_delay', to: 'a_reverb2', port: 'in' },
-                { from: 'a_reverb2', to: 'mixer_master', port: 'ch2' },
-                { from: 'a_wind', to: 'mixer_master', port: 'ch3' },
-                { from: 'a_lfo', to: 'a_wind', port: 'p:pucker' }
+                W('a_roll', 'a_pad'), W('a_pad', 'a_reverb'), M('a_reverb', 1),
+                W('a_roll2', 'a_pad2'), W('a_pad2', 'a_delay'), W('a_delay', 'a_reverb2'), M('a_reverb2', 2),
+                M('a_wind', 3), MOD('a_lfo', 'a_wind', 'pucker')
             ],
             sections: [
                 { name: 'Drift', bars: 8, off: [], pat: 'A', fill: false, sweep: 'fade-in' },
-                { name: 'Deep', bars: 8, off: ['a_wind'], pat: 'A', fill: false, sweep: 'none' }
+                { name: 'Deep', bars: 8, off: ['a_pad2'], pat: 'A', fill: false, sweep: 'none' }
             ],
             at: 0, playSong: false
         }));
@@ -267,37 +345,43 @@ export const PRESETS = (() => {
     // 4 ------------------------------------------------------------ 8-Bit Breakbeat
     {
         const key = k4;
-        const melody = line(key, [
-            [0, 2, 0, 0.9], [2, 1, 2, 0.75], [3, 1, 4, 0.8], [4, 2, 3, 0.85], [6, 1, 2, 0.75], [7, 1, 1, 0.7],
-            [8, 2, 4, 0.9], [10, 2, 5, 0.95], [12, 1, 4, 0.8], [13, 1, 3, 0.8], [14, 2, 2, 0.86]
-        ]);
-        const arpNotes = [degreeToMidi(key.root, key.scale, 0, 0), degreeToMidi(key.root, key.scale, 2, 0), degreeToMidi(key.root, key.scale, 4, 0), degreeToMidi(key.root, key.scale, 6, 0)];
+        const bRoll = roll('b_roll', chordBars(key, [
+            [[0, 2, [0, 2, 4], 0.82], [4, 2, [5, 0, 2], 0.78], [8, 2, [0, 2, 4], 0.8], [12, 2, [6, 1, 3], 0.78]],
+            [[0, 3, [5, 0, 2], 0.8], [6, 2, [6, 1, 3], 0.78], [10, 3, [0, 2, 4], 0.82]]
+        ]), 2);
+        alt(bRoll, 'B', { bars: 2, notes: chordBars(key, [
+            [[0, 2, [0, 2, 4], 0.8], [4, 2, [6, 1, 3], 0.78], [8, 3, [5, 0, 2], 0.8], [13, 2, [0, 2, 4], 0.76]],
+            [[0, 3, [6, 1, 3], 0.8], [6, 2, [5, 0, 2], 0.78], [10, 2, [0, 2, 4], 0.8], [14, 1, [0, 2, 4], 0.72]]
+        ]) });
+        const bBassRow = steps('b_bass_steps', stepHits(key, [
+            [0, 0, 0.95], [2, 0, 0.7], [4, 4, 0.85], [6, 0, 0.72], [8, 0, 0.9],
+            [10, 5, 0.8], [11, 5, 0.72], [12, 4, 0.84], [14, 2, 0.78], [15, 2, 0.72]
+        ], -1), { gate: 0.75 });
+        const bArp = arp('b_arp', arpNotes(key, [0, 2, 4, 6]), { mode: 'Up-Down', rate: '1/16', octaves: 1, gate: 0.55 });
+        alt(bArp, 'B', { notes: arpNotes(key, [0, 4, 2, 6]) });
+
+        const bKick = noise('b_kick', 'Kick', { tone: 0.35, decay: 0.28, level: 0.82 }, dp(0.95, 0, 0, 0, 0, 0, 0.66, 0, 0.85, 0, 0, 0, 0, 0, 0.6, 0));
+        const bSnare = noise('b_snare', 'Snare', { tone: 0.55, decay: 0.18, level: 0.7 }, dp(0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0, 0, 0.95, 0, 0, 0.35));
+        const bHat = noise('b_hat', 'Hat', { tone: 0.72, decay: 0.055, level: 0.46 }, dp(0.75, 0, 0.42, 0, 0.64, 0, 0.4, 0, 0.72, 0, 0.42, 0, 0.64, 0, 0.42, 0));
+        const bSynth = node('b_synth', 'synth', {
+            voice: 'POLY', wave: 'TRI', detune: 0.12, cutoff: 0.46, peak: 0.16, opens: 0.38,
+            pitch: 0, glide: 0, attack: 0.01, decay: 0.22, sustain: 0.36, release: 0.2, level: 0.58
+        });
+        const bBass = node('b_bass', 'bass', { mode: 'Square', tone: 0.48, det: 0, glide: 0, cutoff: 0.48, level: 0.76 });
+        const bWave = wave('b_wave', [9, 12, 14, 15, 13, 10, 8, 6, 5, 7, 10, 12, 13, 11, 9, 7], { table: 4, pitch: 0, level: 0.48 });
+
         list.push(cleanPatch({
             name: '8-Bit Breakbeat', bpm: 160, swing: 0.1, key,
-            nodes: [
-                roll('b_roll', 40, 40, key, melody),
-                roll('b_roll2', 40, 320, key, line(key, [
-                    [0, 4, 0, 0.75], [4, 4, 3, 0.8], [8, 4, 4, 0.8], [12, 4, 2, 0.78]
-                ], -1)),
-                { id: 'b_arp', type: 'arp', x: 40, y: 600, params: { mode: 'Up', rate: '1/16', octaves: 1, gate: 0.55 }, data: { notes: arpNotes } },
-                { id: 'b_kick', type: 'noise', x: 340, y: 30, params: { mode: 'Kick', tone: 0.35, decay: 0.28, level: 0.95 } },
-                { id: 'b_snare', type: 'noise', x: 340, y: 286, params: { mode: 'Snare', tone: 0.6, decay: 0.2, level: 0.82 } },
-                { id: 'b_hat', type: 'noise', x: 340, y: 542, params: { mode: 'Hat', tone: 0.75, decay: 0.06, level: 0.55 } },
-                { id: 'b_synth', type: 'synth', x: 650, y: 30, params: { voice: 'POLY', wave: 'TRI', detune: 0.12, cutoff: 0.55, peak: 0.2, opens: 0.45, pitch: 0, glide: 0, attack: 0.01, decay: 0.25, sustain: 0.45, release: 0.22, level: 0.66 } },
-                { id: 'b_bass', type: 'bass', x: 650, y: 350, params: { mode: 'Square', tone: 0.5, det: 0, glide: 0, cutoff: 0.6, level: 0.9 } },
-                { id: 'b_wave', type: 'wave', x: 650, y: 606, params: { table: 2, pitch: 12, level: 0.55 } },
-                mixer(1250, 260, [0.82, 0.72, 0.5, 0.62, 0.86])
-            ],
+            nodes: layout([
+                [bRoll, bBassRow, bArp],
+                [bKick, bSnare, bHat, bSynth, bBass, bWave],
+                [mixer(0, 0, [0.66, 0.58, 0.54, 0.5, 0.62, 0.48], 0.77)]
+            ]),
             wires: [
-                { from: 'b_kick', to: 'mixer_master', port: 'ch1' },
-                { from: 'b_snare', to: 'mixer_master', port: 'ch2' },
-                { from: 'b_hat', to: 'mixer_master', port: 'ch3' },
-                { from: 'b_roll', to: 'b_synth', port: 'in' },
-                { from: 'b_synth', to: 'mixer_master', port: 'ch4' },
-                { from: 'b_roll2', to: 'b_bass', port: 'in' },
-                { from: 'b_bass', to: 'mixer_master', port: 'ch5' },
-                { from: 'b_arp', to: 'b_wave', port: 'in' },
-                { from: 'b_wave', to: 'mixer_master', port: 'ch6' }
+                M('b_kick', 1), M('b_snare', 2), M('b_hat', 3),
+                W('b_roll', 'b_synth'), M('b_synth', 4),
+                W('b_bass_steps', 'b_bass'), M('b_bass', 5),
+                W('b_arp', 'b_wave'), M('b_wave', 6)
             ],
             sections: [
                 { name: 'Beat', bars: 4, off: [], pat: 'A', fill: false, sweep: 'none' },
@@ -311,39 +395,43 @@ export const PRESETS = (() => {
     // 5 ------------------------------------------------------------ Neon Rain
     {
         const key = k5;
-        const melody = line(key, [
-            [0, 3, 0, 0.85], [3, 1, 2, 0.75], [4, 2, 4, 0.9], [6, 2, 2, 0.78], [8, 3, 5, 0.9], [11, 1, 4, 0.78],
-            [12, 2, 2, 0.8], [14, 2, 0, 0.78]
-        ]);
-        const arpNotes = [degreeToMidi(key.root, key.scale, 0, 0), degreeToMidi(key.root, key.scale, 2, 0), degreeToMidi(key.root, key.scale, 4, 0), degreeToMidi(key.root, key.scale, 6, 0), degreeToMidi(key.root, key.scale, 8, 12)];
+        const rArp = arp('r_arp', arpNotes(key, [0, 2, 3, 4]), { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.5 });
+        const rRoll = roll('r_roll', twoBars(key,
+            [[0, 3, 4, 0.8], [4, 1, 2, 0.7], [5, 1, 1, 0.68], [6, 2, 0, 0.78], [8, 4, 3, 0.82], [12, 1, 2, 0.72], [13, 1, 4, 0.76], [14, 2, 1, 0.7]],
+            [[0, 3, 4, 0.8], [4, 2, 3, 0.74], [6, 2, 2, 0.72], [8, 4, 0, 0.8], [12, 1, 1, 0.68], [13, 1, 2, 0.72], [14, 2, 0, 0.78]]
+        ), 2);
+        const rChord = node('r_chord', 'chord', { degree: 0, rhythm: 'WHOLE', gate: 0.9, level: 0.8 });
+
+        const rWave = node('r_wave', 'wave', { table: 7, pitch: 0, level: 0.85 }, { table: tableOf([8, 10, 12, 14, 15, 14, 12, 10, 9, 7, 6, 5, 7, 9, 11, 13]) });
+        const rDelay = node('r_delay', 'delay', { feedback: 0.38, time: 0.3, mix: 0.3 });
+        const rSynth = node('r_synth', 'synth', {
+            voice: 'MONO', wave: 'SAW', detune: 0.28, cutoff: 0.38, peak: 0.2, opens: 0.35,
+            pitch: 0, glide: 0.08, attack: 0.03, decay: 0.3, sustain: 0.45, release: 0.28, level: 0.82
+        });
+        const rReverb = node('r_reverb', 'reverb', { length: 0.68, dark: 0.55, mix: 0.34 });
+        const rPad = node('r_pad', 'pad', {
+            mode: 'GLASS', bright: 0.42, spread: 0.75, motion: 0.35, shimmer: 0.45, pitch: 0,
+            attack: 0.9, release: 2.2, level: 0.82
+        });
+        const rHeart = node('r_heart', 'heart', { rate: 0.5, depth: 0.08 });
+
         list.push(cleanPatch({
             name: 'Neon Rain', bpm: 125, swing: 0.04, key,
-            nodes: [
-                { id: 'r_arp', type: 'arp', x: 40, y: 40, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.6 }, data: { notes: arpNotes } },
-                roll('r_roll', 40, 320, key, melody),
-                { id: 'r_wave', type: 'wave', x: 340, y: 44, params: { table: 7, pitch: 12, level: 0.6 } },
-                { id: 'r_delay', type: 'delay', x: 650, y: 56, params: { feedback: 0.52, time: 0.36, mix: 0.4 } },
-                { id: 'r_synth', type: 'synth', x: 340, y: 290, params: { voice: 'MONO', wave: 'SAW', detune: 0.3, cutoff: 0.42, peak: 0.3, opens: 0.5, pitch: 0, glide: 0.1, attack: 0.03, decay: 0.35, sustain: 0.5, release: 0.3, level: 0.7 } },
-                { id: 'r_reverb', type: 'reverb', x: 650, y: 366, params: { length: 0.72, dark: 0.5, mix: 0.42 } },
-                { id: 'r_chord', type: 'chord', x: 40, y: 600, params: { degree: 0, rhythm: 'HALF', gate: 0.85, level: 0.8 } },
-                { id: 'r_pad', type: 'pad', x: 340, y: 600, params: { mode: 'GLASS', bright: 0.5, spread: 0.7, motion: 0.35, shimmer: 0.55, pitch: 0, attack: 0.7, release: 1.6, level: 0.62 } },
-                { id: 'r_heart', type: 'heart', x: 650, y: 660, params: { rate: 1, depth: 0.5 } },
-                mixer(1020, 190, [0.7, 0.72, 0.68, 0.6])
-            ],
+            nodes: layout([
+                [rArp, rRoll, rChord],
+                [rWave, rSynth, rPad, rHeart],
+                [rDelay, rReverb],
+                [mixer(0, 0, [0.95, 0.9, 0.92], 0.94)]
+            ]),
             wires: [
-                { from: 'r_arp', to: 'r_wave', port: 'in' },
-                { from: 'r_wave', to: 'r_delay', port: 'in' },
-                { from: 'r_delay', to: 'mixer_master', port: 'ch1' },
-                { from: 'r_roll', to: 'r_synth', port: 'in' },
-                { from: 'r_synth', to: 'r_reverb', port: 'in' },
-                { from: 'r_reverb', to: 'mixer_master', port: 'ch2' },
-                { from: 'r_chord', to: 'r_pad', port: 'in' },
-                { from: 'r_pad', to: 'mixer_master', port: 'ch3' },
-                { from: 'r_heart', to: 'r_synth', port: 'p:cutoff' }
+                W('r_arp', 'r_wave'), W('r_wave', 'r_delay'), M('r_delay', 1),
+                W('r_roll', 'r_synth'), W('r_synth', 'r_reverb'), M('r_reverb', 2),
+                W('r_chord', 'r_pad'), M('r_pad', 3),
+                MOD('r_heart', 'r_synth', 'cutoff')
             ],
             sections: [
                 { name: 'Rain', bars: 4, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Storm', bars: 4, off: ['r_pad'], pat: 'A', fill: false, sweep: 'lp-in' }
+                { name: 'Storm', bars: 4, off: ['r_wave'], pat: 'A', fill: false, sweep: 'lp-in' }
             ],
             at: 0, playSong: false
         }));
@@ -351,165 +439,220 @@ export const PRESETS = (() => {
 
     // 6 ------------------------------------------------------------ Temple Of Rings
     {
-        // E phrygian — ritual acid / broken-beat groove.
-        const key = { root: 4, scale: 'phrygian' };
-        const brk = { id: 'tr_break', type: 'break', x: 20, y: 20, params: { speed: 1, pitch: 0, crunch: 0.42, level: 0.86 }, data: { slices: [0, 1, 2, 3, 0, 4, 2, 5, 0, 1, 6, 3, 4, 7, 2, 1] } };
-        brk.alt = {
-            B: { slices: [0, 2, 1, 2, 0, 2, 3, 2, 0, 2, 1, 2, 5, 4, 7, 2] },
-            C: { slices: [0, 2, 0, 2, 1, 0, 2, 3, 0, 2, 0, 2, 1, 4, 7, 2] },
-            D: { slices: [0, 0, 2, 1, 0, 0, 2, 3, 0, 0, 4, 1, 5, 5, 7, 4] }
-        };
-        const bassSteps = steps('tr_steps', 20, 210, key, stepHits(key, [
-            [0, 0, 0.95, 0], [2, 0, 0.75, 0], [3, 1, 0.85, 1], [5, 0, 0.8, 0], [6, 0, 0.85, 1], [8, 2, 0.9, 0],
-            [10, 0, 0.8, 0], [11, 1, 0.8, 1], [13, 0, 0.82, 0], [14, 4, 0.85, 0], [15, 2, 0.78, 1]
-        ], -1));
-        bassSteps.alt = {
-            B: { steps: stepHits(key, [[0, 0, 1, 0], [1, 0, 0.7, 1], [2, 0, 0.75, 0], [4, 4, 0.9, 1], [6, 2, 0.8, 0], [8, 0, 0.95, 0], [9, 0, 0.7, 0], [10, 1, 0.85, 1], [12, 4, 0.85, 0], [14, 2, 0.8, 1], [15, 0, 0.78, 0]], -1) },
-            C: { steps: stepHits(key, [[0, 0, 0.95, 0], [3, 0, 0.75, 1], [6, 2, 0.85, 0], [8, 0, 0.9, 0], [11, 4, 0.85, 1], [14, 1, 0.8, 0]], -1) },
-            D: { steps: stepHits(key, [[0, 4, 0.9, 0], [2, 4, 0.75, 0], [3, 2, 0.8, 1], [4, 0, 0.9, 0], [6, 0, 0.8, 0], [8, 4, 0.9, 1], [10, 2, 0.8, 0], [11, 0, 0.8, 0], [12, 1, 0.85, 1], [14, 4, 0.85, 0], [15, 2, 0.78, 0]], -1) }
-        };
-        const arp = { id: 'tr_arp', type: 'arp', x: 20, y: 400, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.55 }, data: { notes: arpNotes(key, [0, 2, 4, 6, 8]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [0, 1, 4, 6, 8]) },
-            C: { notes: arpNotes(key, [0, 2, 4, 7]) },
-            D: { notes: arpNotes(key, [0, 3, 4, 6, 8]) }
-        };
-        const wave = { id: 'tr_wave', type: 'wave', x: 268, y: 490, params: { table: 6, pitch: 12, level: 0.58 } };
-        wave.alt = {
-            B: { table: tableOf([14, 13, 11, 8, 5, 3, 2, 3, 5, 8, 11, 13]) },
-            C: { table: [15, 15, 15, 15, 15, 15, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-            D: { table: tableOf([3, 5, 8, 12, 15, 12, 8, 5, 3, 2, 4, 6]) }
-        };
-        const keys = { id: 'tr_keys', type: 'keys', x: 20, y: 620, params: { root: 0, voice: '7TH', gate: 0.55, level: 0.68 } };
-        const trRoll = roll('tr_roll', 268, 680, key, twoBars(key, [
-            [0, 2, 4, 0.85], [2, 1, 5, 0.78], [3, 1, 4, 0.8], [4, 2, 2, 0.85], [6, 2, 1, 0.8], [8, 2, 0, 0.9], [10, 1, 1, 0.78], [11, 1, 2, 0.8], [12, 3, 4, 0.88], [15, 1, 5, 0.8]
+        // E phrygian, 102 — ritual acid groove: breakbeat, sliding acid bass,
+        // a breathing harmonica call and glassy arp trade verses.
+        const key = k6;
+        const trSteps = steps('tr_steps', stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.78, 0], [3, 1, 0.82, 1], [5, 0, 0.76, 0], [6, 0, 0.8, 1],
+            [8, 2, 0.88, 0], [10, 0, 0.78, 0], [11, 1, 0.8, 1], [13, 0, 0.8, 0], [14, 4, 0.84, 0], [15, 2, 0.78, 1]
+        ], -1), { gate: 0.72 });
+        alt(trSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.92, 0], [4, 4, 0.82, 1], [6, 2, 0.78, 0], [8, 0, 0.9, 0], [11, 1, 0.8, 1], [14, 2, 0.8, 0]
+        ], -1) });
+        alt(trSteps, 'C', { steps: stepHits(key, [
+            [0, 0, 0.9, 0], [4, 0, 0.78, 0], [8, 0, 0.88, 0], [12, 4, 0.8, 1], [14, 2, 0.76, 0]
+        ], -1) });
+        alt(trSteps, 'D', { steps: stepHits(key, [
+            [0, 4, 0.9, 0], [2, 2, 0.8, 1], [4, 0, 0.86, 0], [6, 0, 0.78, 0], [8, 4, 0.88, 1], [10, 2, 0.8, 0],
+            [12, 1, 0.82, 0], [14, 0, 0.84, 1], [15, 2, 0.76, 0]
+        ], -1) });
+
+        const trArp = arp('tr_arp', arpNotes(key, [0, 2, 4, 6, 8]), { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.5 });
+        alt(trArp, 'B', { notes: arpNotes(key, [0, 1, 4, 6, 8]) });
+        alt(trArp, 'C', { notes: arpNotes(key, [0, 2, 4, 7]) });
+        alt(trArp, 'D', { notes: arpNotes(key, [0, 3, 4, 6, 8]) });
+
+        const trRoll = roll('tr_roll', twoBars(key, [
+            [0, 2, 4, 0.84], [2, 1, 5, 0.76], [3, 1, 4, 0.78], [4, 2, 2, 0.82], [6, 2, 1, 0.76],
+            [8, 3, 0, 0.86], [11, 1, 1, 0.76], [12, 2, 2, 0.8], [14, 2, 4, 0.84]
         ], [
-            [0, 2, 4, 0.85], [2, 1, 6, 0.8], [3, 1, 5, 0.78], [4, 2, 4, 0.85], [6, 1, 2, 0.8], [7, 1, 1, 0.78], [8, 3, 0, 0.9], [11, 1, 1, 0.78], [12, 2, 2, 0.82], [14, 2, 4, 0.86]
+            [0, 2, 6, 0.86], [2, 1, 5, 0.78], [3, 1, 4, 0.78], [4, 2, 2, 0.82], [6, 1, 1, 0.76], [7, 1, 2, 0.78],
+            [8, 3, 0, 0.86], [11, 1, 1, 0.76], [12, 2, 4, 0.84], [14, 2, 2, 0.8]
         ]), 2);
-        trRoll.alt = {
-            B: { bars: 2, notes: twoBars(key, [[0, 2, 0, 0.86], [2, 2, 2, 0.8], [4, 1, 4, 0.84], [5, 1, 6, 0.84], [6, 2, 4, 0.82], [8, 2, 2, 0.82], [10, 1, 1, 0.78], [11, 1, 2, 0.8], [12, 2, 4, 0.86], [14, 2, 5, 0.84]], [[0, 2, 6, 0.88], [2, 1, 5, 0.8], [3, 1, 4, 0.8], [4, 2, 2, 0.84], [6, 2, 4, 0.82], [8, 2, 6, 0.86], [10, 1, 5, 0.8], [11, 1, 4, 0.8], [12, 4, 2, 0.84]]) },
-            C: { bars: 1, notes: line(key, [[0, 4, 4, 0.82], [4, 2, 5, 0.8], [6, 2, 4, 0.82], [8, 4, 2, 0.84], [12, 2, 1, 0.78], [14, 2, 0, 0.84]]) },
-            D: { bars: 2, notes: twoBars(key, [[0, 1, 4, 0.84], [1, 1, 5, 0.78], [2, 1, 6, 0.84], [3, 2, 7, 0.88], [5, 1, 6, 0.78], [6, 1, 5, 0.8], [7, 1, 4, 0.82], [8, 2, 2, 0.84], [10, 1, 4, 0.8], [11, 1, 2, 0.78], [12, 2, 1, 0.8], [14, 2, 2, 0.84]], [[0, 1, 7, 0.86], [1, 1, 8, 0.82], [2, 2, 6, 0.84], [4, 1, 5, 0.8], [5, 1, 4, 0.8], [6, 2, 2, 0.82], [8, 3, 4, 0.86], [11, 1, 5, 0.8], [12, 2, 6, 0.84], [14, 2, 4, 0.84]]) }
-        };
+        alt(trRoll, 'B', { bars: 1, notes: line(key, [
+            [0, 2, 0, 0.84], [2, 2, 2, 0.78], [4, 1, 4, 0.82], [5, 1, 6, 0.82], [6, 2, 4, 0.8],
+            [8, 2, 2, 0.8], [10, 1, 1, 0.76], [11, 1, 2, 0.78], [12, 2, 4, 0.84], [14, 2, 5, 0.82]
+        ]) });
+        alt(trRoll, 'C', { bars: 1, notes: line(key, [
+            [0, 4, 4, 0.82], [4, 2, 5, 0.78], [6, 2, 4, 0.8], [8, 4, 2, 0.84], [12, 2, 1, 0.76], [14, 2, 0, 0.82]
+        ]) });
+        alt(trRoll, 'D', { bars: 2, notes: twoBars(key, [
+            [0, 1, 4, 0.84], [1, 1, 5, 0.76], [2, 1, 6, 0.82], [3, 2, 7, 0.86], [5, 1, 6, 0.76], [6, 1, 5, 0.78],
+            [7, 1, 4, 0.8], [8, 2, 2, 0.82], [10, 1, 4, 0.78], [11, 1, 2, 0.76], [12, 2, 1, 0.8], [14, 2, 2, 0.82]
+        ], [
+            [0, 1, 7, 0.84], [1, 1, 8, 0.8], [2, 2, 6, 0.82], [4, 1, 5, 0.78], [5, 1, 4, 0.78], [6, 2, 2, 0.8],
+            [8, 3, 4, 0.84], [11, 1, 5, 0.78], [12, 2, 6, 0.82], [14, 2, 4, 0.82]
+        ]) });
+
+        const trKeys = node('tr_keys', 'keys', { root: 0, voice: 'TRIAD', gate: 0.45, level: 0.62 });
+        const trRollH = roll('tr_roll_h', twoBars(key, [
+            [0, 3, 4, 0.82], [4, 2, 5, 0.78], [6, 2, 4, 0.8], [8, 3, 2, 0.8], [12, 2, 1, 0.76], [14, 2, 2, 0.78]
+        ], [
+            [0, 3, 6, 0.84], [4, 2, 5, 0.78], [6, 2, 4, 0.8], [8, 4, 0, 0.82], [12, 2, 1, 0.76], [14, 2, 0, 0.8]
+        ]), 2);
+        alt(trRollH, 'B', { bars: 1, notes: line(key, [
+            [0, 3, 0, 0.82], [4, 2, 2, 0.78], [6, 2, 4, 0.8], [8, 4, 2, 0.8], [12, 4, 0, 0.82]
+        ]) });
+        alt(trRollH, 'C', { bars: 1, notes: line(key, [
+            [0, 6, 4, 0.8], [8, 4, 2, 0.78], [12, 4, 0, 0.8]
+        ]) });
+
+        const trBrk = brk('tr_break', [0, 2, 1, 2, 0, 4, 2, 5, 0, 1, 6, 3, 4, 7, 2, 1], { crunch: 0.3, level: 0.7 });
+        alt(trBrk, 'B', { slices: [0, 2, 1, 2, 0, 2, 3, 2, 0, 2, 1, 2, 5, 4, 7, 2] });
+        alt(trBrk, 'C', { slices: [0, 2, 0, 2, 1, 0, 2, 3, 0, 2, 0, 2, 1, 4, 7, 2] });
+        alt(trBrk, 'D', { slices: [0, 0, 2, 1, 0, 0, 2, 3, 0, 0, 4, 1, 5, 5, 7, 4] });
+
+        const trWave = wave('tr_wave', [8, 11, 13, 14, 15, 14, 12, 10, 8, 6, 5, 4, 6, 9, 12, 14], { table: 5, pitch: 12, level: 0.48 });
+        alt(trWave, 'B', { table: tableOf([14, 13, 11, 8, 5, 3, 2, 3, 5, 8, 11, 13]) });
+        alt(trWave, 'C', { table: tableOf([6, 9, 12, 14, 15, 13, 10, 7]) });
+
+        const trBass = node('tr_bass', 'bass', { mode: 'Acid', tone: 0.56, det: 0.08, glide: 0.18, cutoff: 0.46, level: 0.66 });
+        const trSynth = node('tr_synth', 'synth', {
+            voice: 'POLY', wave: 'TRI', detune: 0.14, cutoff: 0.46, peak: 0.22, opens: 0.4,
+            pitch: 0, glide: 0, attack: 0.02, decay: 0.3, sustain: 0.32, release: 0.26, level: 0.5
+        });
+        const trSynth2 = node('tr_synth2', 'synth', {
+            voice: 'MONO', wave: 'SAW', detune: 0.12, cutoff: 0.48, peak: 0.28, opens: 0.46,
+            pitch: 0, glide: 0.06, attack: 0.012, decay: 0.22, sustain: 0.3, release: 0.18, level: 0.52
+        });
+        const trWind = node('tr_wind', 'wind', { pucker: 0.44, gusts: 0.42, tone: 0.56, pitch: 0, attack: 0.06, release: 0.32, level: 0.44 });
+        const trHarmonica = node('tr_harmonica', 'harmonica', { cup: 0.5, reed: 0.42, level: 0.58 });
+        const trDrive = node('tr_drive', 'drive', { gain: 0.3, tone: 0.58, mix: 0.42 });
+        const trFilter = node('tr_filter', 'filter', { mode: 'LP', cutoff: 0.5, res: 0.3, mix: 0.9 });
+        const trBitcrush = node('tr_bitcrush', 'bitcrush', { bits: 8, rate: 0.5, mix: 0.36 });
+        const trReverb = node('tr_reverb', 'reverb', { length: 0.66, dark: 0.5, mix: 0.3 });
+        const trDelay = node('tr_delay', 'delay', { feedback: 0.34, time: 0.26, mix: 0.24 });
+        const trEnv = node('tr_env', 'envelope', { attack: 0.03, decay: 0.34, depth: 0.26 });
+        const trLfo = node('tr_lfo', 'lfo', { rate: 0.4, depth: 0.2, shape: 'TRI' });
+        const trLfo2 = node('tr_lfo2', 'lfo', { rate: 0.3, depth: 0.18, shape: 'SINE' });
+        const trRand = node('tr_rand', 'random', { rate: 2.5, smooth: 0.4, depth: 0.2 });
+
         list.push(cleanPatch({
             name: 'Temple Of Rings', bpm: 102, swing: 0.12, key,
-            nodes: [
-                brk, bassSteps, arp, keys, trRoll, wave,
-                { id: 'tr_drive', type: 'drive', x: 268, y: 20, params: { gain: 0.42, tone: 0.58, mix: 0.55 } },
-                { id: 'tr_bass', type: 'bass', x: 268, y: 210, params: { mode: 'Acid', tone: 0.62, det: 0.12, glide: 0.2, cutoff: 0.5, level: 0.82 } },
-                { id: 'tr_filter', type: 'filter', x: 516, y: 350, params: { mode: 'LP', cutoff: 0.52, res: 0.42, mix: 0.94 } },
-                { id: 'tr_bitcrush', type: 'bitcrush', x: 516, y: 562, params: { bits: 6, rate: 0.42, mix: 0.55 } },
-                { id: 'tr_delay', type: 'delay', x: 764, y: 570, params: { feedback: 0.44, time: 0.24, mix: 0.3 } },
-                { id: 'tr_synth', type: 'synth', x: 516, y: 20, params: { voice: 'POLY', wave: 'SQUARE', detune: 0.18, cutoff: 0.42, peak: 0.32, opens: 0.55, pitch: 0, glide: 0, attack: 0.02, decay: 0.4, sustain: 0.4, release: 0.35, level: 0.64 } },
-                { id: 'tr_reverb', type: 'reverb', x: 1012, y: 20, params: { length: 0.72, dark: 0.5, mix: 0.4 } },
-                { id: 'tr_wind', type: 'wind', x: 764, y: 20, params: { pucker: 0.5, gusts: 0.6, tone: 0.58, pitch: 0, attack: 0.1, release: 0.5, level: 0.6 } },
-                { id: 'tr_harmonica', type: 'harmonica', x: 764, y: 350, params: { cup: 0.55, reed: 0.5, level: 0.72 } },
-                { id: 'tr_crackle', type: 'noise', x: 1012, y: 200, params: { mode: 'Crackle', tone: 0.6, decay: 0.3, level: 0.34 } },
-                { id: 'tr_siren', type: 'noise', x: 1012, y: 410, params: { mode: 'Siren', tone: 0.5, decay: 0.85, level: 0.34 } },
-                { id: 'tr_env', type: 'envelope', x: 1260, y: 20, params: { attack: 0.03, decay: 0.35, depth: 0.5 } },
-                { id: 'tr_lfo', type: 'lfo', x: 1260, y: 226, params: { rate: 0.4, depth: 0.35, shape: 'TRI' } },
-                { id: 'tr_rand', type: 'random', x: 1260, y: 432, params: { rate: 2.5, smooth: 0.4, depth: 0.38 } },
-                { id: 'tr_heart', type: 'heart', x: 1260, y: 610, params: { rate: 1, depth: 0.35 } },
-                mixer(1510, 282, [0.84, 0.82, 0.62, 0.63, 0.7, 0.42, 0.4])
-            ],
+            nodes: layout([
+                [trSteps, trArp, trRoll, trKeys, trRollH],
+                [trBrk, trBass, trWave, trSynth, trSynth2, trWind, trHarmonica],
+                [trDrive, trFilter, trBitcrush, trReverb, trDelay],
+                [trEnv, trLfo, trLfo2, trRand],
+                [mixer(0, 0, [0.8, 0.82, 0.58, 0.62, 0.64, 0.7], 0.87)]
+            ]),
             wires: [
-                { from: 'tr_break', to: 'tr_drive', port: 'in' }, { from: 'tr_drive', to: 'mixer_master', port: 'ch1' },
-                { from: 'tr_steps', to: 'tr_bass', port: 'in' }, { from: 'tr_bass', to: 'tr_filter', port: 'in' }, { from: 'tr_filter', to: 'mixer_master', port: 'ch2' },
-                { from: 'tr_arp', to: 'tr_wave', port: 'in' }, { from: 'tr_wave', to: 'tr_bitcrush', port: 'in' }, { from: 'tr_bitcrush', to: 'tr_delay', port: 'in' }, { from: 'tr_delay', to: 'mixer_master', port: 'ch3' },
-                { from: 'tr_keys', to: 'tr_synth', port: 'in' }, { from: 'tr_synth', to: 'tr_reverb', port: 'in' }, { from: 'tr_reverb', to: 'mixer_master', port: 'ch4' },
-                { from: 'tr_roll', to: 'tr_wind', port: 'in' }, { from: 'tr_wind', to: 'tr_harmonica', port: 'in' }, { from: 'tr_harmonica', to: 'mixer_master', port: 'ch5' },
-                { from: 'tr_crackle', to: 'mixer_master', port: 'ch6' }, { from: 'tr_siren', to: 'mixer_master', port: 'ch7' },
-                { from: 'tr_env', to: 'tr_filter', port: 'p:cutoff' },
-                { from: 'tr_lfo', to: 'tr_synth', port: 'p:cutoff' },
-                { from: 'tr_rand', to: 'tr_bitcrush', port: 'p:rate' },
-                { from: 'tr_heart', to: 'tr_delay', port: 'p:mix' }
+                W('tr_break', 'tr_drive'), M('tr_drive', 1),
+                W('tr_steps', 'tr_bass'), W('tr_bass', 'tr_filter'), M('tr_filter', 2),
+                W('tr_arp', 'tr_wave'), W('tr_wave', 'tr_bitcrush'), M('tr_bitcrush', 3),
+                W('tr_keys', 'tr_synth'), W('tr_synth', 'tr_reverb'), M('tr_reverb', 4),
+                W('tr_roll', 'tr_synth2'), W('tr_synth2', 'tr_delay'), M('tr_delay', 5),
+                W('tr_roll_h', 'tr_wind'), W('tr_wind', 'tr_harmonica'), M('tr_harmonica', 6),
+                MOD('tr_env', 'tr_filter', 'cutoff'),
+                MOD('tr_lfo', 'tr_synth2', 'cutoff'),
+                MOD('tr_lfo2', 'tr_synth', 'cutoff'),
+                MOD('tr_rand', 'tr_harmonica', 'cup')
             ],
             sections: [
-                { name: 'Rite', bars: 4, off: ['tr_break', 'tr_bass', 'tr_synth', 'tr_crackle', 'tr_siren'], pat: 'A', fill: false, sweep: 'lp-in' },
-                { name: 'Parade', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Invoke', bars: 4, off: ['tr_siren'], pat: 'B', fill: false, sweep: 'lp-out' },
-                { name: 'Possess', bars: 8, off: [], pat: 'A', fill: true, sweep: 'none' },
-                { name: 'Exit', bars: 4, off: ['tr_break', 'tr_bass', 'tr_crackle'], pat: 'C', fill: false, sweep: 'fade-out' }
+                { name: 'Rite', bars: 4, off: ['tr_break', 'tr_bass', 'tr_synth2'], pat: 'A', fill: false, sweep: 'lp-in' },
+                { name: 'Parade', bars: 8, off: ['tr_wind', 'tr_harmonica'], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Invoke', bars: 4, off: ['tr_break', 'tr_bass', 'tr_synth'], pat: 'B', fill: false, sweep: 'lp-out' },
+                { name: 'Possess', bars: 8, off: [], pat: 'D', fill: true, sweep: 'none' },
+                { name: 'Exit', bars: 4, off: ['tr_break', 'tr_bass', 'tr_synth', 'tr_synth2'], pat: 'C', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));
     }
 
+
     // 7 ------------------------------------------------------------ Glass Orchard
     {
-        // B minor — dream-pop bells, glass pad, kazoo lead.
-        const key = { root: 11, scale: 'minor' };
-        const chord = { id: 'go_chord', type: 'chord', x: 20, y: 300, params: { degree: 0, rhythm: 'HALF', gate: 0.8, level: 0.66 } };
-        const arp = { id: 'go_arp', type: 'arp', x: 20, y: 20, params: { mode: 'Up-Down', rate: '1/8', octaves: 2, gate: 0.72 }, data: { notes: arpNotes(key, [0, 2, 4, 6, 8]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [0, 2, 4, 6, 10]) },
-            C: { notes: arpNotes(key, [0, 4, 2, 6, 8]) },
-            D: { notes: arpNotes(key, [0, 2, 4, 7, 9]) }
-        };
-        const wave = { id: 'go_wave', type: 'wave', x: 290, y: 20, params: { table: 7, pitch: 12, level: 0.58 } };
-        wave.alt = {
-            B: { table: tableOf([10, 13, 15, 14, 11, 8, 5, 3, 2, 3, 5, 8]) },
-            C: { table: tableOf([15, 10, 15, 10, 15, 10, 5, 5, 2, 2, 1, 1]) },
-            D: { table: tableOf([4, 7, 11, 14, 15, 14, 11, 7]) }
-        };
-        const keys = { id: 'go_keys', type: 'keys', x: 20, y: 590, params: { root: 0, voice: 'TRIAD', gate: 0.62, level: 0.68 } };
-        const goRoll = roll('go_roll', 560, 590, key, twoBars(key, [
-            [0, 3, 4, 0.85], [3, 1, 5, 0.78], [4, 2, 6, 0.86], [6, 2, 4, 0.8], [8, 3, 2, 0.82], [11, 1, 1, 0.76], [12, 2, 2, 0.8], [14, 2, 4, 0.84]
-        ], [
-            [0, 3, 7, 0.9], [3, 1, 6, 0.78], [4, 2, 5, 0.82], [6, 2, 4, 0.8], [8, 2, 2, 0.82], [10, 1, 1, 0.76], [11, 1, 2, 0.78], [12, 4, 0, 0.86]
-        ]), 2);
-        goRoll.alt = {
-            B: { bars: 2, notes: twoBars(key, [[0, 2, 0, 0.86], [2, 1, 2, 0.76], [3, 1, 4, 0.82], [4, 3, 5, 0.86], [7, 1, 4, 0.78], [8, 2, 2, 0.8], [10, 2, 4, 0.84], [12, 2, 6, 0.88], [14, 2, 5, 0.82]], [[0, 2, 4, 0.86], [2, 2, 6, 0.84], [4, 2, 7, 0.9], [6, 1, 6, 0.78], [7, 1, 5, 0.78], [8, 3, 4, 0.86], [11, 1, 2, 0.76], [12, 2, 1, 0.78], [14, 2, 2, 0.82]]) },
-            C: { bars: 1, notes: line(key, [[0, 6, 2, 0.78], [6, 2, 4, 0.8], [8, 6, 5, 0.82], [14, 2, 4, 0.76]]) },
-            D: { bars: 2, notes: twoBars(key, [[0, 1, 4, 0.82], [1, 1, 5, 0.76], [2, 1, 6, 0.82], [3, 2, 7, 0.88], [5, 1, 6, 0.76], [6, 1, 5, 0.78], [7, 1, 4, 0.8], [8, 2, 2, 0.84], [10, 1, 4, 0.8], [11, 1, 2, 0.76], [12, 2, 1, 0.8], [14, 2, 2, 0.84]], [[0, 1, 7, 0.86], [1, 1, 8, 0.82], [2, 2, 6, 0.84], [4, 1, 5, 0.78], [5, 1, 4, 0.8], [6, 2, 2, 0.82], [8, 3, 4, 0.86], [11, 1, 5, 0.78], [12, 2, 6, 0.82], [14, 2, 4, 0.84]]) }
-        };
-        const bassRoll = roll('go_roll2', 830, 300, key, line(key, [
-            [0, 3, 0, 0.9], [3, 2, 0, 0.8], [6, 1, 4, 0.82], [8, 2, 0, 0.88], [10, 2, 6, 0.8], [12, 2, 4, 0.82], [14, 1, 2, 0.8], [15, 1, 0, 0.78]
+        // B minor, 92 — dream-pop orchard: glass pad, soft 1/8 bells, TRI keys
+        // and a lazy kazoo song over a round 808.
+        const key = k7;
+        const goArp = arp('go_arp', arpNotes(key, [0, 2, 4, 6, 8]), { mode: 'Up-Down', rate: '1/8', octaves: 2, gate: 0.72 });
+        alt(goArp, 'B', { notes: arpNotes(key, [0, 2, 4, 6, 10]) });
+        alt(goArp, 'C', { notes: arpNotes(key, [0, 4, 2, 6, 8]) });
+        alt(goArp, 'D', { notes: arpNotes(key, [0, 2, 4, 7, 9]) });
+        const goWave = wave('go_wave', [9, 12, 14, 15, 13, 10, 8, 6, 5, 7, 10, 12, 13, 11, 9, 7], { table: 6, pitch: 12, level: 0.44 });
+        const goChord = node('go_chord', 'chord', { degree: 0, rhythm: 'HALF', gate: 0.8, level: 0.62 });
+        const goKeys = node('go_keys', 'keys', { root: 0, voice: 'TRIAD', gate: 0.55, level: 0.58 });
+
+        const goBassRoll = roll('go_roll_bass', line(key, [
+            [0, 3, 0, 0.9], [3, 2, 0, 0.78], [6, 1, 4, 0.8], [8, 2, 0, 0.86], [10, 2, 6, 0.78],
+            [12, 2, 4, 0.8], [14, 1, 2, 0.76], [15, 1, 0, 0.78]
         ], -1));
-        bassRoll.alt = {
-            B: { bars: 1, notes: line(key, [[0, 2, 0, 0.9], [2, 2, 0, 0.8], [4, 3, 4, 0.84], [8, 2, 0, 0.88], [10, 1, 2, 0.8], [11, 1, 4, 0.82], [12, 2, 6, 0.84], [14, 2, 4, 0.8]], -1) },
-            C: { bars: 1, notes: line(key, [[0, 6, 0, 0.85], [6, 2, 2, 0.8], [8, 6, 0, 0.86], [14, 2, 4, 0.8]], -1) },
-            D: { bars: 1, notes: line(key, [[0, 2, 0, 0.9], [2, 1, 1, 0.78], [3, 1, 2, 0.8], [4, 2, 3, 0.82], [6, 2, 4, 0.84], [8, 2, 0, 0.88], [10, 1, 5, 0.8], [11, 1, 4, 0.8], [12, 2, 2, 0.82], [14, 2, 1, 0.78]], -1) }
-        };
+        alt(goBassRoll, 'B', { bars: 1, notes: line(key, [
+            [0, 2, 0, 0.9], [2, 2, 0, 0.78], [4, 3, 4, 0.82], [8, 2, 0, 0.86], [10, 1, 2, 0.78],
+            [11, 1, 4, 0.8], [12, 2, 6, 0.82], [14, 2, 4, 0.78]
+        ], -1) });
+        alt(goBassRoll, 'C', { bars: 1, notes: line(key, [
+            [0, 5, 0, 0.86], [6, 2, 2, 0.78], [8, 5, 0, 0.86], [14, 2, 4, 0.78]
+        ], -1) });
+
+        const goRollK = roll('go_roll_k', twoBars(key, [
+            [0, 3, 4, 0.84], [3, 1, 5, 0.76], [4, 2, 6, 0.84], [6, 2, 4, 0.78], [8, 3, 2, 0.8],
+            [11, 1, 1, 0.74], [12, 2, 2, 0.78], [14, 2, 4, 0.8]
+        ], [
+            [0, 3, 7, 0.86], [3, 1, 6, 0.76], [4, 2, 5, 0.8], [6, 2, 4, 0.78], [8, 2, 2, 0.8],
+            [10, 1, 1, 0.74], [11, 1, 2, 0.76], [12, 4, 0, 0.84]
+        ]), 2);
+        alt(goRollK, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 2, 0, 0.82], [2, 1, 2, 0.74], [3, 1, 4, 0.8], [4, 3, 5, 0.84], [7, 1, 4, 0.76],
+            [8, 2, 2, 0.78], [10, 2, 4, 0.82], [12, 2, 6, 0.86], [14, 2, 5, 0.8]
+        ], [
+            [0, 2, 4, 0.84], [2, 2, 6, 0.82], [4, 2, 7, 0.86], [6, 1, 6, 0.76], [7, 1, 5, 0.76],
+            [8, 3, 4, 0.84], [11, 1, 2, 0.74], [12, 2, 1, 0.76], [14, 2, 2, 0.8]
+        ]) });
+        alt(goRollK, 'C', { bars: 1, notes: line(key, [
+            [0, 6, 2, 0.78], [6, 2, 4, 0.8], [8, 6, 5, 0.8], [14, 2, 4, 0.76]
+        ]) });
+
+        const goPad = node('go_pad', 'pad', {
+            mode: 'GLASS', bright: 0.5, spread: 0.7, motion: 0.4, shimmer: 0.45, pitch: 0,
+            attack: 0.9, release: 2.2, level: 0.58
+        });
+        const goSynth = node('go_synth', 'synth', {
+            voice: 'POLY', wave: 'TRI', detune: 0.16, cutoff: 0.48, peak: 0.24, opens: 0.44,
+            pitch: 0, glide: 0, attack: 0.03, decay: 0.32, sustain: 0.4, release: 0.28, level: 0.48
+        });
+        const goBass = node('go_bass', 'bass', { mode: '808', tone: 0.32, det: 0.08, glide: 0.2, cutoff: 0.46, level: 0.68 });
+        const goKick = noise('go_kick', 'Kick', { tone: 0.34, decay: 0.3, level: 0.74 });
+        const goHat = noise('go_hat', 'Hat', { tone: 0.7, decay: 0.05, level: 0.34 });
+        const goWind = node('go_wind', 'wind', { pucker: 0.45, gusts: 0.4, tone: 0.58, pitch: 0, attack: 0.12, release: 0.4, level: 0.42 });
+        const goKazoo = node('go_kazoo', 'kazoo', { buzz: 0.5, tone: 0.55, level: 0.56 });
+        const goReverb = node('go_reverb', 'reverb', { length: 0.78, dark: 0.48, mix: 0.36 });
+        const goFilter = node('go_filter', 'filter', { mode: 'BP', cutoff: 0.56, res: 0.26, mix: 0.82 });
+        const goDelay = node('go_delay', 'delay', { feedback: 0.4, time: 0.32, mix: 0.28 });
+        const goDelay2 = node('go_delay2', 'delay', { feedback: 0.34, time: 0.26, mix: 0.22 });
+        const goReverb2 = node('go_reverb2', 'reverb', { length: 0.68, dark: 0.5, mix: 0.3 });
+        const goLfo = node('go_lfo', 'lfo', { rate: 0.35, depth: 0.22, shape: 'SINE' });
+        const goLfo2 = node('go_lfo2', 'lfo', { rate: 0.18, depth: 0.18, shape: 'SINE' });
+        const goRand = node('go_rand', 'random', { rate: 1.5, smooth: 0.5, depth: 0.16 });
+        const goEnv = node('go_env', 'envelope', { attack: 0.04, decay: 0.34, depth: 0.22 });
+
         list.push(cleanPatch({
             name: 'Glass Orchard', bpm: 92, swing: 0.08, key,
-            nodes: [
-                arp, wave, chord, keys, goRoll, bassRoll,
-                { id: 'go_filter', type: 'filter', x: 560, y: 20, params: { mode: 'BP', cutoff: 0.56, res: 0.3, mix: 0.85 } },
-                { id: 'go_delay', type: 'delay', x: 830, y: 20, params: { feedback: 0.46, time: 0.3, mix: 0.34 } },
-                { id: 'go_pad', type: 'pad', x: 290, y: 300, params: { mode: 'GLASS', bright: 0.55, spread: 0.72, motion: 0.45, shimmer: 0.6, pitch: 0, attack: 1, release: 2.4, level: 0.62 } },
-                { id: 'go_reverb', type: 'reverb', x: 560, y: 300, params: { length: 0.78, dark: 0.48, mix: 0.44 } },
-                { id: 'go_synth', type: 'synth', x: 290, y: 590, params: { voice: 'POLY', wave: 'TRI', detune: 0.18, cutoff: 0.52, peak: 0.28, opens: 0.5, pitch: 0, glide: 0, attack: 0.03, decay: 0.35, sustain: 0.45, release: 0.3, level: 0.64 } },
-                { id: 'go_wind', type: 'wind', x: 830, y: 590, params: { pucker: 0.48, gusts: 0.55, tone: 0.6, pitch: 0, attack: 0.12, release: 0.6, level: 0.58 } },
-                { id: 'go_kazoo', type: 'kazoo', x: 1100, y: 590, params: { buzz: 0.62, tone: 0.56, level: 0.68 } },
-                { id: 'go_bass', type: 'bass', x: 1100, y: 300, params: { mode: '808', tone: 0.32, det: 0.1, glide: 0.28, cutoff: 0.52, level: 0.86 } },
-                { id: 'go_kick', type: 'noise', x: 1100, y: 20, params: { mode: 'Kick', tone: 0.35, decay: 0.3, level: 0.8 } },
-                { id: 'go_hat', type: 'noise', x: 1370, y: 590, params: { mode: 'Hat', tone: 0.7, decay: 0.06, level: 0.42 } },
-                { id: 'go_lfo', type: 'lfo', x: 1370, y: 30, params: { rate: 0.35, depth: 0.45, shape: 'SINE' } },
-                { id: 'go_pslide', type: 'pitchslide', x: 1370, y: 320, params: { time: 0.4, depth: 0.22 } },
-                { id: 'go_rand', type: 'random', x: 1640, y: 20, params: { rate: 1.5, smooth: 0.5, depth: 0.32 } },
-                { id: 'go_heart', type: 'heart', x: 1640, y: 590, params: { rate: 1, depth: 0.35 } },
-                mixer(1690, 250, [0.68, 0.62, 0.64, 0.7, 0.86, 0.78, 0.46])
-            ],
+            nodes: layout([
+                [goArp, goChord, goKeys, goBassRoll, goRollK, goLfo, goLfo2, goRand, goEnv],
+                [goWave, goPad, goSynth, goBass, goKick, goHat, goWind, goKazoo],
+                [goReverb, goFilter, goDelay, goDelay2, goReverb2],
+                [mixer(0, 0, [0.5, 0.42, 0.4, 0.54, 0.6, 0.7, 0.3], 0.82)]
+            ]),
             wires: [
-                { from: 'go_chord', to: 'go_pad', port: 'in' }, { from: 'go_pad', to: 'go_reverb', port: 'in' }, { from: 'go_reverb', to: 'mixer_master', port: 'ch1' },
-                { from: 'go_arp', to: 'go_wave', port: 'in' }, { from: 'go_wave', to: 'go_filter', port: 'in' }, { from: 'go_filter', to: 'go_delay', port: 'in' }, { from: 'go_delay', to: 'mixer_master', port: 'ch2' },
-                { from: 'go_keys', to: 'go_synth', port: 'in' }, { from: 'go_synth', to: 'mixer_master', port: 'ch3' },
-                { from: 'go_roll', to: 'go_wind', port: 'in' }, { from: 'go_wind', to: 'go_kazoo', port: 'in' }, { from: 'go_kazoo', to: 'mixer_master', port: 'ch4' },
-                { from: 'go_roll2', to: 'go_bass', port: 'in' }, { from: 'go_bass', to: 'mixer_master', port: 'ch5' },
-                { from: 'go_kick', to: 'mixer_master', port: 'ch6' }, { from: 'go_hat', to: 'mixer_master', port: 'ch7' },
-                { from: 'go_lfo', to: 'go_filter', port: 'p:cutoff' },
-                { from: 'go_rand', to: 'go_pad', port: 'p:shimmer' },
-                { from: 'go_pslide', to: 'go_synth', port: 'p:pitch' },
-                { from: 'go_heart', to: 'go_bass', port: 'p:cutoff' }
+                W('go_chord', 'go_pad'), W('go_pad', 'go_reverb'), M('go_reverb', 1),
+                W('go_arp', 'go_wave'), W('go_wave', 'go_filter'), W('go_filter', 'go_delay'), M('go_delay', 2),
+                W('go_keys', 'go_synth'), W('go_synth', 'go_delay2'), M('go_delay2', 3),
+                W('go_roll_k', 'go_wind'), W('go_wind', 'go_kazoo'), W('go_kazoo', 'go_reverb2'), M('go_reverb2', 4),
+                W('go_roll_bass', 'go_bass'), M('go_bass', 5),
+                M('go_kick', 6), M('go_hat', 7),
+                MOD('go_lfo', 'go_filter', 'cutoff'),
+                MOD('go_lfo2', 'go_pad', 'bright'),
+                MOD('go_rand', 'go_pad', 'shimmer'),
+                MOD('go_env', 'go_synth', 'cutoff')
             ],
             sections: [
                 { name: 'Bloom', bars: 4, off: ['go_kick', 'go_hat', 'go_bass', 'go_synth'], pat: 'A', fill: false, sweep: 'lp-in' },
-                { name: 'Orchard', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Hush', bars: 4, off: ['go_kick', 'go_hat', 'go_bass'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Orchard', bars: 8, off: ['go_wind', 'go_kazoo'], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Hush', bars: 4, off: ['go_kick', 'go_hat', 'go_bass', 'go_wave'], pat: 'B', fill: false, sweep: 'none' },
                 { name: 'Glitter', bars: 8, off: [], pat: 'A', fill: true, sweep: 'none' },
-                { name: 'Echo', bars: 4, off: ['go_kick', 'go_hat', 'go_synth'], pat: 'D', fill: false, sweep: 'lp-out' },
-                { name: 'Drift', bars: 4, off: ['go_kick', 'go_hat', 'go_bass', 'go_synth'], pat: 'C', fill: false, sweep: 'fade-out' }
+                { name: 'Echo', bars: 4, off: ['go_kick', 'go_hat', 'go_bass', 'go_synth'], pat: 'D', fill: false, sweep: 'lp-out' },
+                { name: 'Drift', bars: 4, off: ['go_kick', 'go_hat', 'go_bass', 'go_synth', 'go_wave'], pat: 'C', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));
@@ -517,84 +660,101 @@ export const PRESETS = (() => {
 
     // 8 ------------------------------------------------------------ Clockwork Bazaar
     {
-        // G harmonic minor — breakcore bazaar: fast arps, FM bass, pulse lead.
-        const key = { root: 7, scale: 'harmonic' };
-        const brk = { id: 'cb_break', type: 'break', x: 800, y: 20, params: { speed: 1, pitch: 0, crunch: 0.42, level: 0.86 }, data: { slices: [0, 2, 1, 3, 0, 4, 2, 7, 0, 1, 5, 3, 4, 6, 2, 1] } };
-        brk.alt = {
-            B: { slices: [0, 1, 2, 1, 0, 1, 3, 1, 0, 1, 2, 1, 5, 4, 7, 3] },
-            C: { slices: [0, 3, 2, 3, 0, 5, 2, 5, 0, 3, 2, 3, 6, 7, 4, 5] },
-            D: { slices: [0, 0, 1, 0, 2, 0, 1, 3, 0, 0, 1, 0, 5, 2, 7, 4] }
-        };
-        const lead = roll('cb_roll', 20, 20, key, twoBars(key, [
-            [0, 1, 4, 0.85], [1, 1, 5, 0.8], [2, 2, 6, 0.88], [4, 1, 7, 0.9], [5, 1, 6, 0.8], [6, 2, 5, 0.82], [8, 1, 4, 0.85], [9, 1, 3, 0.8], [10, 2, 2, 0.84], [12, 1, 1, 0.8], [13, 1, 2, 0.82], [14, 2, 4, 0.86]
+        // G harmonic minor, 148 — clockwork breakcore: chopped break, pulse
+        // lead, FM bass, sparking wave arp and short square chord ticks.
+        const key = k8;
+        const cbRoll = roll('cb_roll', twoBars(key, [
+            [0, 1, 4, 0.84], [1, 1, 5, 0.76], [2, 1, 6, 0.84], [3, 1, 7, 0.86], [4, 1, 6, 0.76], [5, 1, 5, 0.76],
+            [6, 2, 4, 0.82], [8, 1, 2, 0.8], [9, 1, 4, 0.78], [10, 2, 6, 0.86], [12, 1, 7, 0.84], [13, 1, 6, 0.78], [14, 2, 5, 0.82]
         ], [
-            [0, 1, 7, 0.9], [1, 1, 8, 0.84], [2, 2, 9, 0.9], [4, 1, 10, 0.86], [5, 1, 9, 0.8], [6, 2, 8, 0.84], [8, 1, 7, 0.88], [9, 1, 6, 0.82], [10, 2, 5, 0.84], [12, 2, 4, 0.86], [14, 1, 6, 0.84], [15, 1, 7, 0.88]
+            [0, 1, 7, 0.86], [1, 1, 8, 0.8], [2, 2, 9, 0.88], [4, 1, 8, 0.8], [5, 1, 7, 0.78], [6, 2, 6, 0.84],
+            [8, 1, 7, 0.84], [9, 1, 6, 0.78], [10, 1, 5, 0.8], [11, 1, 4, 0.8], [12, 2, 2, 0.84], [14, 2, 4, 0.82]
         ]), 2);
-        lead.alt = {
-            B: { bars: 2, notes: twoBars(key, [[0, 2, 7, 0.88], [2, 1, 6, 0.8], [3, 1, 5, 0.8], [4, 2, 4, 0.86], [6, 1, 5, 0.8], [7, 1, 6, 0.82], [8, 2, 7, 0.88], [10, 2, 4, 0.82], [12, 2, 6, 0.86], [14, 2, 4, 0.84]], [[0, 2, 4, 0.86], [2, 1, 5, 0.8], [3, 1, 6, 0.82], [4, 2, 7, 0.9], [6, 2, 8, 0.84], [8, 2, 9, 0.9], [10, 1, 8, 0.82], [11, 1, 7, 0.82], [12, 2, 6, 0.85], [14, 2, 4, 0.84]]) },
-            C: { bars: 1, notes: line(key, [[0, 2, 4, 0.85], [2, 2, 7, 0.86], [4, 2, 6, 0.84], [6, 2, 5, 0.82], [8, 1, 4, 0.84], [9, 1, 3, 0.8], [10, 2, 2, 0.82], [12, 2, 4, 0.86], [14, 2, 7, 0.88]]) },
-            D: { bars: 2, notes: twoBars(key, [[0, 1, 7, 0.88], [1, 1, 6, 0.8], [2, 1, 5, 0.82], [3, 2, 4, 0.86], [5, 1, 5, 0.8], [6, 1, 6, 0.82], [7, 1, 7, 0.86], [8, 2, 8, 0.86], [10, 1, 7, 0.82], [11, 1, 6, 0.8], [12, 2, 5, 0.84], [14, 2, 4, 0.86]], [[0, 1, 4, 0.86], [1, 1, 5, 0.8], [2, 1, 6, 0.84], [3, 2, 7, 0.88], [5, 1, 8, 0.84], [6, 1, 9, 0.86], [7, 1, 10, 0.88], [8, 2, 9, 0.86], [10, 2, 8, 0.84], [12, 2, 6, 0.84], [14, 2, 5, 0.84]]) }
-        };
-        const bassRow = steps('cb_steps', 20, 300, key, stepHits(key, [[0, 0, 0.95, 0], [1, 0, 0.75, 1], [2, 0, 0.8, 0], [4, 2, 0.88, 1], [5, 0, 0.8, 0], [6, 0, 0.82, 0], [8, 0, 0.95, 0], [9, 0, 0.75, 1], [10, 4, 0.86, 0], [12, 3, 0.86, 1], [13, 2, 0.8, 0], [14, 0, 0.84, 0], [15, 1, 0.8, 1]], -1));
-        bassRow.alt = {
-            B: { steps: stepHits(key, [[0, 0, 0.95, 0], [3, 0, 0.8, 1], [4, 2, 0.85, 0], [6, 4, 0.86, 0], [8, 0, 0.92, 0], [11, 0, 0.8, 0], [12, 3, 0.86, 1], [14, 2, 0.82, 0], [15, 4, 0.84, 1]], -1) },
-            C: { steps: stepHits(key, [[0, 0, 0.95, 0], [2, 0, 0.8, 0], [4, 4, 0.85, 1], [6, 2, 0.82, 0], [8, 0, 0.93, 0], [10, 2, 0.84, 0], [12, 1, 0.84, 1], [14, 4, 0.86, 0]], -1) },
-            D: { steps: stepHits(key, [[0, 4, 0.9, 0], [1, 4, 0.76, 0], [2, 2, 0.82, 1], [3, 0, 0.84, 0], [4, 0, 0.9, 1], [6, 3, 0.84, 0], [8, 4, 0.9, 0], [9, 4, 0.76, 0], [10, 2, 0.82, 1], [11, 0, 0.84, 0], [12, 0, 0.9, 0], [14, 1, 0.84, 1], [15, 2, 0.8, 0]], -1) }
-        };
-        const arp = { id: 'cb_arp', type: 'arp', x: 540, y: 300, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.55 }, data: { notes: arpNotes(key, [0, 2, 4, 6, 7]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [0, 1, 2, 4, 6]) },
-            C: { notes: arpNotes(key, [0, 2, 5, 7, 9]) },
-            D: { notes: arpNotes(key, [0, 3, 4, 6, 7]) }
-        };
-        const wave = { id: 'cb_wave', type: 'wave', x: 800, y: 300, params: { table: 9, pitch: 12, level: 0.56 } };
-        wave.alt = {
-            B: { table: tableOf([12, 15, 12, 8, 4, 2, 4, 8, 12, 15, 12, 8]) },
-            C: { table: tableOf([2, 5, 9, 13, 15, 13, 9, 5]) },
-            D: { table: [15, 14, 12, 9, 6, 3, 1, 0, 0, 1, 3, 6, 9, 12, 14, 15, 15, 14, 12, 9, 6, 3, 1, 0, 0, 1, 3, 6, 9, 12, 14, 15] }
-        };
+        alt(cbRoll, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 2, 7, 0.86], [2, 1, 6, 0.78], [3, 1, 5, 0.78], [4, 2, 4, 0.84], [6, 1, 5, 0.78], [7, 1, 6, 0.8],
+            [8, 2, 7, 0.86], [10, 2, 4, 0.8], [12, 2, 6, 0.84], [14, 2, 4, 0.82]
+        ], [
+            [0, 2, 4, 0.84], [2, 1, 5, 0.78], [3, 1, 6, 0.8], [4, 2, 7, 0.88], [6, 2, 8, 0.82], [8, 2, 9, 0.88],
+            [10, 1, 8, 0.8], [11, 1, 7, 0.8], [12, 2, 6, 0.84], [14, 2, 4, 0.82]
+        ]) });
+        alt(cbRoll, 'C', { bars: 1, notes: line(key, [
+            [0, 2, 4, 0.84], [2, 2, 7, 0.84], [4, 2, 6, 0.82], [6, 2, 5, 0.8], [8, 1, 4, 0.82], [9, 1, 3, 0.78],
+            [10, 2, 2, 0.8], [12, 2, 4, 0.84], [14, 2, 7, 0.86]
+        ]) });
+
+        const cbSteps = steps('cb_steps', stepHits(key, [
+            [0, 0, 0.94, 0], [1, 0, 0.74, 1], [3, 2, 0.82, 0], [4, 0, 0.86, 0], [6, 4, 0.82, 1],
+            [8, 0, 0.94, 0], [10, 0, 0.8, 1], [11, 3, 0.82, 0], [12, 2, 0.84, 0], [14, 0, 0.86, 1], [15, 1, 0.78, 0]
+        ], -1), { gate: 0.7 });
+        alt(cbSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [3, 0, 0.78, 1], [4, 2, 0.82, 0], [6, 4, 0.82, 0], [8, 0, 0.92, 0], [11, 0, 0.78, 1],
+            [12, 3, 0.82, 0], [14, 2, 0.8, 0], [15, 4, 0.82, 1]
+        ], -1) });
+        alt(cbSteps, 'C', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.78, 0], [4, 4, 0.82, 1], [6, 2, 0.8, 0], [8, 0, 0.92, 0], [10, 2, 0.82, 0],
+            [12, 1, 0.82, 1], [14, 4, 0.84, 0]
+        ], -1) });
+        alt(cbSteps, 'D', { steps: stepHits(key, [
+            [0, 4, 0.88, 0], [1, 4, 0.74, 0], [2, 2, 0.8, 1], [3, 0, 0.82, 0], [4, 0, 0.88, 1], [6, 3, 0.82, 0],
+            [8, 4, 0.88, 0], [9, 4, 0.74, 0], [10, 2, 0.8, 1], [11, 0, 0.82, 0], [12, 0, 0.88, 0], [14, 1, 0.82, 1], [15, 2, 0.78, 0]
+        ], -1) });
+
+        const cbArp = arp('cb_arp', arpNotes(key, [0, 2, 4, 6, 7]), { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.5 });
+        alt(cbArp, 'B', { notes: arpNotes(key, [0, 1, 2, 4, 6]) });
+        alt(cbArp, 'C', { notes: arpNotes(key, [0, 2, 5, 7, 9]) });
+
+        const cbKeys = node('cb_keys', 'keys', { root: 0, voice: 'TRIAD', gate: 0.45, level: 0.58 });
+        const cbBrk = brk('cb_break', [0, 2, 1, 3, 0, 4, 2, 7, 0, 1, 5, 3, 4, 6, 2, 1], { crunch: 0.32, level: 0.64 });
+        alt(cbBrk, 'B', { slices: [0, 1, 2, 1, 0, 1, 3, 1, 0, 1, 2, 1, 5, 4, 7, 3] });
+        const cbPulse = node('cb_pulse', 'pulse', { width: 0.34, pitch: 0, level: 0.58 });
+        const cbBass = node('cb_bass', 'bass', { mode: 'FM', tone: 0.54, det: 0.12, glide: 0.06, cutoff: 0.56, level: 0.66 });
+        const cbWave = wave('cb_wave', [10, 13, 15, 14, 12, 9, 6, 4, 3, 5, 8, 11, 13, 12, 10, 8], { table: 8, pitch: 12, level: 0.46 });
+        alt(cbWave, 'B', { table: tableOf([12, 15, 12, 8, 4, 2, 4, 8]) });
+        const cbSynth = node('cb_synth', 'synth', {
+            voice: 'POLY', wave: 'SQUARE', detune: 0.2, cutoff: 0.46, peak: 0.26, opens: 0.42,
+            pitch: 0, glide: 0, attack: 0.01, decay: 0.2, sustain: 0.24, release: 0.16, level: 0.48
+        });
+        const cbZap = noise('cb_zap', 'Zap', { tone: 0.58, decay: 0.1, level: 0.42 });
+        const cbHat = noise('cb_hat', 'Hat', { tone: 0.7, decay: 0.045, level: 0.32 });
+        const cbDrive = node('cb_drive', 'drive', { gain: 0.28, tone: 0.58, mix: 0.4 });
+        const cbBitcrush = node('cb_bitcrush', 'bitcrush', { bits: 8, rate: 0.5, mix: 0.42 });
+        const cbDelay = node('cb_delay', 'delay', { feedback: 0.32, time: 0.2, mix: 0.22 });
+        const cbFilter = node('cb_filter', 'filter', { mode: 'LP', cutoff: 0.52, res: 0.3, mix: 0.88 });
+        const cbDelay2 = node('cb_delay2', 'delay', { feedback: 0.3, time: 0.18, mix: 0.2 });
+        const cbReverb = node('cb_reverb', 'reverb', { length: 0.5, dark: 0.46, mix: 0.24 });
+        const cbEnv = node('cb_env', 'envelope', { attack: 0.02, decay: 0.28, depth: 0.24 });
+        const cbLfo = node('cb_lfo', 'lfo', { rate: 2.6, depth: 0.035, shape: 'SINE' });
+        const cbRand = node('cb_rand', 'random', { rate: 4, smooth: 0.3, depth: 0.16 });
+        const cbPslide = node('cb_pslide', 'pitchslide', { time: 0.3, depth: 0.05 });
+
         list.push(cleanPatch({
             name: 'Clockwork Bazaar', bpm: 148, swing: 0.07, key,
-            nodes: [
-                lead, bassRow, arp, wave, brk,
-                { id: 'cb_pulse', type: 'pulse', x: 280, y: 20, params: { width: 0.34, pitch: 0, level: 0.72 } },
-                { id: 'cb_delay', type: 'delay', x: 540, y: 20, params: { feedback: 0.36, time: 0.22, mix: 0.24 } },
-                { id: 'cb_drive', type: 'drive', x: 1060, y: 20, params: { gain: 0.42, tone: 0.58, mix: 0.55 } },
-                { id: 'cb_bass', type: 'bass', x: 280, y: 300, params: { mode: 'FM', tone: 0.56, det: 0.15, glide: 0.08, cutoff: 0.62, level: 0.84 } },
-                { id: 'cb_filter', type: 'filter', x: 1060, y: 300, params: { mode: 'LP', cutoff: 0.6, res: 0.42, mix: 0.92 } },
-                { id: 'cb_zap', type: 'noise', x: 20, y: 560, params: { mode: 'Zap', tone: 0.62, decay: 0.12, level: 0.5 } },
-                { id: 'cb_crush', type: 'bitcrush', x: 280, y: 560, params: { bits: 5, rate: 0.4, mix: 0.62 } },
-                { id: 'cb_keys', type: 'keys', x: 540, y: 560, params: { root: 0, voice: 'OCTAVE', gate: 0.5, level: 0.64 } },
-                { id: 'cb_synth', type: 'synth', x: 800, y: 560, params: { voice: 'POLY', wave: 'SQUARE', detune: 0.22, cutoff: 0.5, peak: 0.35, opens: 0.5, pitch: 0, glide: 0.1, attack: 0.01, decay: 0.22, sustain: 0.3, release: 0.18, level: 0.62 } },
-                { id: 'cb_hat', type: 'noise', x: 1060, y: 560, params: { mode: 'Hat', tone: 0.72, decay: 0.05, level: 0.44 } },
-                { id: 'cb_env', type: 'envelope', x: 1320, y: 30, params: { attack: 0.03, decay: 0.35, depth: 0.5 } },
-                { id: 'cb_lfo', type: 'lfo', x: 1320, y: 310, params: { rate: 2.6, depth: 0.3, shape: 'SINE' } },
-                { id: 'cb_rand', type: 'random', x: 1320, y: 570, params: { rate: 4, smooth: 0.3, depth: 0.4 } },
-                { id: 'cb_heart', type: 'heart', x: 1630, y: 20, params: { rate: 1, depth: 0.3 } },
-                { id: 'cb_pslide', type: 'pitchslide', x: 1630, y: 250, params: { time: 0.35, depth: 0.2 } },
-                mixer(1630, 560, [0.86, 0.52, 0.42, 0.7, 0.84, 0.58, 0.62])
-            ],
+            nodes: layout([
+                [cbRoll, cbSteps, cbArp, cbKeys, cbEnv, cbLfo, cbRand, cbPslide],
+                [cbBrk, cbPulse, cbBass, cbWave, cbSynth, cbZap, cbHat],
+                [cbDrive, cbBitcrush, cbDelay, cbFilter, cbDelay2, cbReverb],
+                [mixer(0, 0, [0.7, 0.26, 0.28, 0.52, 0.66, 0.42, 0.38], 0.8)]
+            ]),
             wires: [
-                { from: 'cb_break', to: 'cb_drive', port: 'in' }, { from: 'cb_drive', to: 'mixer_master', port: 'ch1' },
-                { from: 'cb_zap', to: 'cb_crush', port: 'in' }, { from: 'cb_crush', to: 'mixer_master', port: 'ch2' },
-                { from: 'cb_hat', to: 'mixer_master', port: 'ch3' },
-                { from: 'cb_roll', to: 'cb_pulse', port: 'in' }, { from: 'cb_pulse', to: 'cb_delay', port: 'in' }, { from: 'cb_delay', to: 'mixer_master', port: 'ch4' },
-                { from: 'cb_steps', to: 'cb_bass', port: 'in' }, { from: 'cb_bass', to: 'mixer_master', port: 'ch5' },
-                { from: 'cb_arp', to: 'cb_wave', port: 'in' }, { from: 'cb_wave', to: 'cb_filter', port: 'in' }, { from: 'cb_filter', to: 'mixer_master', port: 'ch6' },
-                { from: 'cb_keys', to: 'cb_synth', port: 'in' }, { from: 'cb_synth', to: 'mixer_master', port: 'ch7' },
-                { from: 'cb_env', to: 'cb_filter', port: 'p:cutoff' },
-                { from: 'cb_lfo', to: 'cb_pulse', port: 'p:width' },
-                { from: 'cb_rand', to: 'cb_crush', port: 'p:rate' },
-                { from: 'cb_heart', to: 'cb_delay', port: 'p:mix' },
-                { from: 'cb_pslide', to: 'cb_pulse', port: 'p:pitch' }
+                W('cb_break', 'cb_drive'), M('cb_drive', 1),
+                W('cb_zap', 'cb_bitcrush'), M('cb_bitcrush', 2),
+                M('cb_hat', 3),
+                W('cb_roll', 'cb_pulse'), W('cb_pulse', 'cb_delay'), M('cb_delay', 4),
+                W('cb_steps', 'cb_bass'), W('cb_bass', 'cb_filter'), M('cb_filter', 5),
+                W('cb_arp', 'cb_wave'), W('cb_wave', 'cb_delay2'), M('cb_delay2', 6),
+                W('cb_keys', 'cb_synth'), W('cb_synth', 'cb_reverb'), M('cb_reverb', 7),
+                MOD('cb_env', 'cb_filter', 'cutoff'),
+                MOD('cb_lfo', 'cb_pulse', 'pitch'),
+                MOD('cb_rand', 'cb_bitcrush', 'rate'),
+                MOD('cb_pslide', 'cb_wave', 'pitch')
             ],
             sections: [
-                { name: 'Bazaar', bars: 4, off: ['cb_keys', 'cb_synth', 'cb_zap', 'cb_bass', 'cb_hat'], pat: 'A', fill: false, sweep: 'lp-in' },
+                { name: 'Bazaar', bars: 4, off: ['cb_break', 'cb_bass', 'cb_synth', 'cb_hat'], pat: 'A', fill: false, sweep: 'lp-in' },
                 { name: 'Stalls', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Haggle', bars: 4, off: ['cb_synth'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Haggle', bars: 4, off: ['cb_synth', 'cb_hat'], pat: 'B', fill: false, sweep: 'none' },
                 { name: 'Crash', bars: 8, off: [], pat: 'A', fill: true, sweep: 'none' },
                 { name: 'Trick', bars: 4, off: ['cb_synth', 'cb_break', 'cb_hat'], pat: 'C', fill: false, sweep: 'lp-out' },
-                { name: 'Finale', bars: 4, off: [], pat: 'D', fill: true, sweep: 'fade-out' }
+                { name: 'Finale', bars: 4, off: ['cb_break', 'cb_hat', 'cb_zap'], pat: 'D', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));
@@ -602,80 +762,91 @@ export const PRESETS = (() => {
 
     // 9 ------------------------------------------------------------ Dub Sirens
     {
-        // C chromatic — slow dub sound system: sub bass, skank, harmonica lead, siren.
-        const key = { root: 0, scale: 'chromatic' };
-        const bassLine = roll('ds_roll_bass', 20, 20, key, line(key, [
-            [0, 3, 0, 0.95], [3, 1, 7, 0.78], [4, 2, 0, 0.88], [6, 1, 3, 0.82], [7, 1, 5, 0.8], [8, 3, 0, 0.95],
-            [11, 1, 6, 0.8], [12, 2, 8, 0.88], [14, 1, 7, 0.82], [15, 1, 5, 0.8]
+        // C chromatic, 76 — slow dub: deep sub, offbeat skank, echoing
+        // harmonica, a distant siren and a crushed wave bubble.
+        const key = k9;
+        const dsBassRoll = roll('ds_roll_bass', line(key, [
+            [0, 3, 0, 0.94], [3, 1, 7, 0.76], [4, 2, 0, 0.86], [6, 1, 3, 0.8], [7, 1, 5, 0.78],
+            [8, 3, 0, 0.94], [11, 1, 6, 0.78], [12, 2, 8, 0.84], [14, 1, 7, 0.8], [15, 1, 5, 0.78]
         ], -1));
-        bassLine.alt = {
-            B: { bars: 1, notes: line(key, [[0, 2, 0, 0.95], [2, 2, 0, 0.82], [4, 2, 5, 0.86], [6, 1, 6, 0.82], [7, 1, 7, 0.82], [8, 2, 0, 0.92], [10, 2, 3, 0.84], [12, 1, 5, 0.84], [13, 1, 6, 0.8], [14, 2, 7, 0.86]], -1) },
-            C: { bars: 1, notes: line(key, [[0, 4, 0, 0.95], [4, 2, 3, 0.82], [6, 2, 0, 0.86], [8, 4, 0, 0.92], [12, 2, 10, 0.84], [14, 2, 7, 0.84]], -1) },
-            D: { bars: 1, notes: line(key, [[0, 2, 0, 0.95], [2, 1, 2, 0.8], [3, 1, 3, 0.82], [4, 2, 4, 0.86], [6, 2, 5, 0.84], [8, 2, 0, 0.92], [10, 2, 10, 0.84], [12, 2, 8, 0.86], [14, 2, 7, 0.82]], -1) }
-        };
-        const lead = roll('ds_roll', 20, 300, key, twoBars(key, [
-            [0, 3, 4, 0.85], [3, 1, 7, 0.78], [4, 2, 10, 0.82], [6, 2, 7, 0.8], [8, 3, 5, 0.82], [11, 1, 4, 0.76], [12, 2, 2, 0.8], [14, 2, 0, 0.82]
+        alt(dsBassRoll, 'B', { bars: 1, notes: line(key, [
+            [0, 2, 0, 0.94], [2, 2, 0, 0.8], [4, 2, 5, 0.84], [6, 1, 6, 0.8], [7, 1, 7, 0.8],
+            [8, 2, 0, 0.9], [10, 2, 3, 0.82], [12, 1, 5, 0.82], [13, 1, 6, 0.78], [14, 2, 7, 0.84]
+        ], -1) });
+        alt(dsBassRoll, 'C', { bars: 1, notes: line(key, [
+            [0, 4, 0, 0.94], [4, 2, 3, 0.8], [6, 2, 0, 0.84], [8, 4, 0, 0.9], [12, 2, 10, 0.82], [14, 2, 7, 0.82]
+        ], -1) });
+        alt(dsBassRoll, 'D', { bars: 1, notes: line(key, [
+            [0, 2, 0, 0.94], [2, 1, 2, 0.78], [3, 1, 3, 0.8], [4, 2, 4, 0.84], [6, 2, 5, 0.82],
+            [8, 2, 0, 0.9], [10, 2, 10, 0.82], [12, 2, 8, 0.84], [14, 2, 7, 0.8]
+        ], -1) });
+
+        const dsChord = node('ds_chord', 'chord', { degree: 0, rhythm: 'OFFBEAT', gate: 0.45, level: 0.66 });
+        const dsLead = roll('ds_roll_lead', twoBars(key, [
+            [0, 3, 4, 0.84], [3, 1, 7, 0.76], [4, 2, 10, 0.82], [6, 2, 7, 0.78], [8, 3, 5, 0.8],
+            [11, 1, 4, 0.76], [12, 2, 2, 0.78], [14, 2, 0, 0.8]
         ], [
-            [0, 3, 7, 0.86], [3, 1, 8, 0.78], [4, 2, 10, 0.84], [6, 1, 10, 0.78], [7, 1, 7, 0.78], [8, 3, 5, 0.82], [11, 1, 4, 0.76], [12, 4, 0, 0.84]
+            [0, 3, 7, 0.84], [3, 1, 8, 0.76], [4, 2, 10, 0.82], [6, 1, 10, 0.76], [7, 1, 7, 0.76],
+            [8, 3, 5, 0.8], [11, 1, 4, 0.76], [12, 4, 0, 0.82]
         ]), 2);
-        lead.alt = {
-            B: { bars: 2, notes: twoBars(key, [[0, 2, 0, 0.84], [2, 1, 2, 0.78], [3, 1, 3, 0.8], [4, 2, 4, 0.84], [6, 2, 5, 0.8], [8, 2, 7, 0.84], [10, 1, 5, 0.78], [11, 1, 4, 0.78], [12, 2, 2, 0.82], [14, 2, 0, 0.84]], [[0, 2, 7, 0.86], [2, 2, 5, 0.8], [4, 1, 4, 0.8], [5, 1, 2, 0.78], [6, 2, 0, 0.84], [8, 2, 5, 0.82], [10, 1, 4, 0.78], [11, 1, 2, 0.78], [12, 4, 0, 0.84]]) },
-            C: { bars: 1, notes: line(key, [[0, 6, 0, 0.82], [6, 2, 3, 0.8], [8, 6, 4, 0.84], [14, 2, 2, 0.78]]) },
-            D: { bars: 2, notes: twoBars(key, [[0, 1, 7, 0.84], [1, 1, 8, 0.8], [2, 1, 10, 0.84], [3, 2, 11, 0.86], [5, 1, 10, 0.8], [6, 1, 8, 0.8], [7, 1, 7, 0.82], [8, 2, 5, 0.84], [10, 1, 7, 0.8], [11, 1, 10, 0.84], [12, 2, 8, 0.84], [14, 2, 7, 0.82]], [[0, 1, 5, 0.84], [1, 1, 4, 0.78], [2, 1, 2, 0.8], [3, 2, 0, 0.86], [5, 1, 2, 0.78], [6, 1, 4, 0.8], [7, 1, 5, 0.82], [8, 2, 7, 0.86], [10, 2, 5, 0.8], [12, 2, 4, 0.82], [14, 2, 0, 0.84]]) }
-        };
-        const arp = { id: 'ds_arp', type: 'arp', x: 280, y: 610, params: { mode: 'Up', rate: '1/16', octaves: 2, gate: 0.5 }, data: { notes: arpNotes(key, [0, 3, 7, 10, 12]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [0, 4, 7, 11, 12]) },
-            C: { notes: arpNotes(key, [0, 3, 7, 10]) },
-            D: { notes: arpNotes(key, [0, 2, 5, 7, 9]) }
-        };
-        const wave = { id: 'ds_wave', type: 'wave', x: 540, y: 610, params: { table: 3, pitch: 0, level: 0.52 } };
-        wave.alt = {
-            B: { table: tableOf([15, 12, 8, 4, 2, 4, 8, 12]) },
-            C: { table: tableOf([3, 6, 10, 13, 15, 13, 10, 6]) },
-            D: { table: tableOf([15, 15, 15, 15, 8, 8, 8, 8, 4, 4, 4, 4, 2, 2, 2, 2]) }
-        };
+        alt(dsLead, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 2, 0, 0.82], [2, 1, 2, 0.76], [3, 1, 3, 0.78], [4, 2, 4, 0.82], [6, 2, 5, 0.78],
+            [8, 2, 7, 0.82], [10, 1, 5, 0.76], [11, 1, 4, 0.76], [12, 2, 2, 0.8], [14, 2, 0, 0.82]
+        ], [
+            [0, 2, 7, 0.84], [2, 2, 5, 0.78], [4, 1, 4, 0.78], [5, 1, 2, 0.76], [6, 2, 0, 0.82],
+            [8, 2, 5, 0.8], [10, 1, 4, 0.76], [11, 1, 2, 0.76], [12, 4, 0, 0.82]
+        ]) });
+        alt(dsLead, 'C', { bars: 1, notes: line(key, [
+            [0, 6, 0, 0.8], [6, 2, 3, 0.78], [8, 6, 4, 0.82], [14, 2, 2, 0.76]
+        ]) });
+
+        const dsArp = arp('ds_arp', arpNotes(key, [0, 3, 7, 10, 12]), { mode: 'Up', rate: '1/16', octaves: 2, gate: 0.45 });
+        alt(dsArp, 'B', { notes: arpNotes(key, [0, 4, 7, 11, 12]) });
+
+        const dsBass = node('ds_bass', 'bass', { mode: '808', tone: 0.28, det: 0.04, glide: 0.24, cutoff: 0.46, level: 0.56 });
+        const dsSynth = node('ds_synth', 'synth', {
+            voice: 'POLY', wave: 'TRI', detune: 0.1, cutoff: 0.44, peak: 0.2, opens: 0.38,
+            pitch: 0, glide: 0, attack: 0.008, decay: 0.14, sustain: 0.12, release: 0.12, level: 0.58
+        });
+        const dsWind = node('ds_wind', 'wind', { pucker: 0.46, gusts: 0.42, tone: 0.54, pitch: 0, attack: 0.14, release: 0.56, level: 0.42 });
+        const dsHarmonica = node('ds_harmonica', 'harmonica', { cup: 0.56, reed: 0.42, level: 0.62 });
+        const dsWave = wave('ds_wave', [7, 9, 11, 13, 14, 12, 10, 8, 6, 5, 6, 8, 10, 12, 13, 11], { table: 2, pitch: 0, level: 0.5 });
+        const dsSiren = noise('ds_siren', 'Siren', { tone: 0.46, decay: 0.8, level: 0.32 });
+        const dsCrackle = noise('ds_crackle', 'Crackle', { tone: 0.56, decay: 0.26, level: 0.28 });
+        const dsKick = noise('ds_kick', 'Kick', { tone: 0.3, decay: 0.34, level: 0.72 });
+        const dsDelay = node('ds_delay', 'delay', { feedback: 0.46, time: 0.42, mix: 0.3 });
+        const dsReverb = node('ds_reverb', 'reverb', { length: 0.66, dark: 0.56, mix: 0.28 });
+        const dsDelay2 = node('ds_delay2', 'delay', { feedback: 0.44, time: 0.34, mix: 0.28 });
+        const dsBitcrush = node('ds_bitcrush', 'bitcrush', { bits: 8, rate: 0.55, mix: 0.32 });
+        const dsLfo = node('ds_lfo', 'lfo', { rate: 0.5, depth: 0.12, shape: 'SINE' });
+        const dsLfo2 = node('ds_lfo2', 'lfo', { rate: 0.2, depth: 0.14, shape: 'TRI' });
+        const dsEnv = node('ds_env', 'envelope', { attack: 0.02, decay: 0.24, depth: 0.2 });
+        const dsEnv2 = node('ds_env2', 'envelope', { attack: 0.04, decay: 0.3, depth: 0.2 });
+
         list.push(cleanPatch({
             name: 'Dub Sirens', bpm: 76, swing: 0.14, key,
-            nodes: [
-                bassLine, lead, arp, wave,
-                { id: 'ds_chord', type: 'chord', x: 540, y: 20, params: { degree: 0, rhythm: 'OFFBEAT', gate: 0.55, level: 0.72 } },
-                { id: 'ds_synth', type: 'synth', x: 800, y: 20, params: { voice: 'POLY', wave: 'TRI', detune: 0.12, cutoff: 0.45, peak: 0.25, opens: 0.4, pitch: 0, glide: 0, attack: 0.01, decay: 0.16, sustain: 0.15, release: 0.14, level: 0.64 } },
-                { id: 'ds_delay', type: 'delay', x: 1060, y: 20, params: { feedback: 0.52, time: 0.44, mix: 0.34 } },
-                { id: 'ds_reverb', type: 'reverb', x: 1320, y: 20, params: { length: 0.64, dark: 0.58, mix: 0.28 } },
-                { id: 'ds_bass', type: 'bass', x: 280, y: 20, params: { mode: 'Sub', tone: 0.26, det: 0.05, glide: 0.35, cutoff: 0.5, level: 0.9 } },
-                { id: 'ds_wind', type: 'wind', x: 280, y: 300, params: { pucker: 0.5, gusts: 0.6, tone: 0.55, pitch: 0, attack: 0.15, release: 0.7, level: 0.56 } },
-                { id: 'ds_harmonica', type: 'harmonica', x: 540, y: 300, params: { cup: 0.6, reed: 0.45, level: 0.72 } },
-                { id: 'ds_echo', type: 'delay', x: 800, y: 330, params: { feedback: 0.48, time: 0.36, mix: 0.3 } },
-                { id: 'ds_siren', type: 'noise', x: 1060, y: 300, params: { mode: 'Siren', tone: 0.5, decay: 0.85, level: 0.38 } },
-                { id: 'ds_crackle', type: 'noise', x: 1320, y: 300, params: { mode: 'Crackle', tone: 0.6, decay: 0.3, level: 0.3 } },
-                { id: 'ds_kick', type: 'noise', x: 20, y: 610, params: { mode: 'Kick', tone: 0.32, decay: 0.34, level: 0.9 } },
-                { id: 'ds_crush', type: 'bitcrush', x: 800, y: 610, params: { bits: 7, rate: 0.55, mix: 0.5 } },
-                { id: 'ds_env', type: 'envelope', x: 1060, y: 620, params: { attack: 0.02, decay: 0.25, depth: 0.4 } },
-                { id: 'ds_rand', type: 'random', x: 1320, y: 620, params: { rate: 1, smooth: 0.6, depth: 0.3 } },
-                { id: 'ds_heart', type: 'heart', x: 1620, y: 20, params: { rate: 1, depth: 0.35 } },
-                { id: 'ds_lfo', type: 'lfo', x: 1620, y: 235, params: { rate: 0.5, depth: 0.4, shape: 'SINE' } },
-                mixer(1620, 590, [0.88, 0.66, 0.7, 0.4, 0.32, 0.8, 0.56])
-            ],
+            nodes: layout([
+                [dsBassRoll, dsChord, dsLead, dsArp, dsLfo, dsLfo2, dsEnv, dsEnv2],
+                [dsBass, dsSynth, dsWind, dsHarmonica, dsWave, dsSiren, dsCrackle, dsKick],
+                [dsDelay, dsReverb, dsDelay2, dsBitcrush],
+                [mixer(0, 0, [0.46, 0.56, 0.64, 0.34, 0.3, 0.62, 0.52], 0.84)]
+            ]),
             wires: [
-                { from: 'ds_roll_bass', to: 'ds_bass', port: 'in' }, { from: 'ds_bass', to: 'mixer_master', port: 'ch1' },
-                { from: 'ds_chord', to: 'ds_synth', port: 'in' }, { from: 'ds_synth', to: 'ds_delay', port: 'in' }, { from: 'ds_delay', to: 'ds_reverb', port: 'in' }, { from: 'ds_reverb', to: 'mixer_master', port: 'ch2' },
-                { from: 'ds_roll', to: 'ds_wind', port: 'in' }, { from: 'ds_wind', to: 'ds_harmonica', port: 'in' }, { from: 'ds_harmonica', to: 'ds_echo', port: 'in' }, { from: 'ds_echo', to: 'mixer_master', port: 'ch3' },
-                { from: 'ds_siren', to: 'mixer_master', port: 'ch4' },
-                { from: 'ds_crackle', to: 'mixer_master', port: 'ch5' },
-                { from: 'ds_kick', to: 'mixer_master', port: 'ch6' },
-                { from: 'ds_arp', to: 'ds_wave', port: 'in' }, { from: 'ds_wave', to: 'ds_crush', port: 'in' }, { from: 'ds_crush', to: 'mixer_master', port: 'ch7' },
-                { from: 'ds_heart', to: 'ds_crush', port: 'p:mix' },
-                { from: 'ds_lfo', to: 'ds_delay', port: 'p:feedback' },
-                { from: 'ds_env', to: 'ds_synth', port: 'p:cutoff' },
-                { from: 'ds_rand', to: 'ds_bass', port: 'p:cutoff' }
+                W('ds_roll_bass', 'ds_bass'), M('ds_bass', 1),
+                W('ds_chord', 'ds_synth'), W('ds_synth', 'ds_delay'), W('ds_delay', 'ds_reverb'), M('ds_reverb', 2),
+                W('ds_roll_lead', 'ds_wind'), W('ds_wind', 'ds_harmonica'), W('ds_harmonica', 'ds_delay2'), M('ds_delay2', 3),
+                M('ds_siren', 4), M('ds_crackle', 5), M('ds_kick', 6),
+                W('ds_arp', 'ds_wave'), W('ds_wave', 'ds_bitcrush'), M('ds_bitcrush', 7),
+                MOD('ds_lfo', 'ds_delay', 'feedback'),
+                MOD('ds_lfo2', 'ds_bass', 'cutoff'),
+                MOD('ds_env', 'ds_synth', 'cutoff'),
+                MOD('ds_env2', 'ds_harmonica', 'cup')
             ],
             sections: [
                 { name: 'Dub', bars: 4, off: ['ds_bass', 'ds_synth', 'ds_siren', 'ds_kick', 'ds_wave'], pat: 'A', fill: false, sweep: 'lp-in' },
-                { name: 'Skank', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Soak', bars: 4, off: ['ds_crackle', 'ds_kick', 'ds_siren'], pat: 'B', fill: false, sweep: 'none' },
-                { name: 'Rise', bars: 8, off: [], pat: 'A', fill: true, sweep: 'none' },
-                { name: 'Throw', bars: 4, off: ['ds_kick', 'ds_wave'], pat: 'D', fill: false, sweep: 'lp-out' },
+                { name: 'Skank', bars: 8, off: ['ds_siren', 'ds_crackle', 'ds_wave'], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Soak', bars: 4, off: ['ds_kick', 'ds_wave', 'ds_crackle'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Rise', bars: 8, off: ['ds_siren'], pat: 'A', fill: true, sweep: 'none' },
                 { name: 'Fade', bars: 4, off: ['ds_kick', 'ds_bass', 'ds_synth', 'ds_wave'], pat: 'C', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
@@ -684,82 +855,99 @@ export const PRESETS = (() => {
 
     // 10 ----------------------------------------------------------- Pocket Galaxy
     {
-        // A major — upbeat funk / big-beat chiptune with kazoo lead and keys.
-        const key = { root: 9, scale: 'major' };
-        const arp = { id: 'pg_arp', type: 'arp', x: 20, y: 20, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.55 }, data: { notes: arpNotes(key, [0, 2, 4, 6, 8]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [0, 2, 4, 7, 9]) },
-            C: { notes: arpNotes(key, [0, 4, 2, 5, 7]) },
-            D: { notes: arpNotes(key, [0, 2, 5, 6, 9]) }
-        };
-        const wave = { id: 'pg_wave', type: 'wave', x: 280, y: 20, params: { table: 11, pitch: 6, level: 0.52 } };
-        wave.alt = {
-            B: { table: tableOf([15, 12, 9, 6, 4, 3, 4, 6, 9, 12]) },
-            C: { table: tableOf([6, 10, 14, 15, 14, 10, 6, 2]) },
-            D: { table: [15, 15, 12, 12, 9, 9, 6, 6, 3, 3, 1, 1, 3, 3, 6, 6, 10, 10, 13, 13, 15, 15, 13, 13, 9, 9, 5, 5, 2, 2, 5, 5] }
-        };
-        const bassRow = steps('pg_steps', 20, 300, key, stepHits(key, [
-            [0, 0, 0.95, 0], [1, 0, 0.8, 0], [2, 0, 0.75, 1], [4, 4, 0.88, 0], [6, 2, 0.82, 0], [7, 0, 0.8, 0], [8, 0, 0.95, 0],
-            [9, 0, 0.78, 1], [10, 4, 0.86, 0], [12, 2, 0.84, 0], [13, 3, 0.82, 0], [14, 4, 0.86, 1], [15, 0, 0.8, 0]
-        ], -1));
-        bassRow.alt = {
-            B: { steps: stepHits(key, [[0, 0, 0.95, 0], [2, 0, 0.8, 0], [4, 0, 0.85, 1], [6, 2, 0.84, 0], [8, 0, 0.95, 0], [10, 4, 0.86, 0], [11, 2, 0.8, 1], [12, 0, 0.86, 0], [14, 1, 0.82, 0]], -1) },
-            C: { steps: stepHits(key, [[0, 0, 0.95, 0], [3, 4, 0.86, 1], [6, 0, 0.85, 0], [8, 0, 0.93, 0], [10, 2, 0.84, 0], [12, 4, 0.86, 1], [14, 3, 0.82, 0], [15, 2, 0.8, 0]], -1) },
-            D: { steps: stepHits(key, [[0, 4, 0.9, 0], [2, 4, 0.78, 0], [4, 2, 0.82, 1], [6, 0, 0.88, 0], [8, 4, 0.9, 0], [10, 2, 0.84, 1], [12, 0, 0.86, 0], [13, 0, 0.78, 0], [14, 1, 0.82, 1], [15, 0, 0.8, 0]], -1) }
-        };
-        const lead = roll('pg_roll', 20, 570, key, twoBars(key, [
-            [0, 2, 4, 0.86], [2, 2, 7, 0.82], [4, 1, 6, 0.8], [5, 1, 4, 0.82], [6, 2, 2, 0.84], [8, 1, 4, 0.86], [9, 1, 5, 0.82], [10, 2, 4, 0.84], [12, 1, 2, 0.8], [13, 1, 1, 0.78], [14, 2, 0, 0.84]
+        // A major, 118 — funky big-beat pocket symphony: bouncy growl bass,
+        // TRI chord comp, bright arp and a joyful kazoo lead.
+        const key = k10;
+        const pgArp = arp('pg_arp', arpNotes(key, [0, 2, 4, 6, 8]), { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.48 });
+        alt(pgArp, 'B', { notes: arpNotes(key, [0, 2, 4, 7, 9]) });
+        alt(pgArp, 'C', { notes: arpNotes(key, [0, 4, 2, 5, 7]) });
+        alt(pgArp, 'D', { notes: arpNotes(key, [0, 2, 5, 6, 9]) });
+
+        const pgSteps = steps('pg_steps', stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.76, 1], [4, 4, 0.84, 0], [6, 2, 0.8, 0], [8, 0, 0.94, 0],
+            [10, 4, 0.84, 0], [11, 2, 0.78, 1], [12, 0, 0.84, 0], [14, 3, 0.82, 0], [15, 2, 0.78, 0]
+        ], -1), { gate: 0.7 });
+        alt(pgSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.78, 1], [4, 0, 0.84, 0], [6, 2, 0.82, 0], [8, 0, 0.94, 0], [10, 4, 0.84, 0],
+            [11, 2, 0.78, 1], [12, 0, 0.84, 0], [14, 1, 0.8, 0]
+        ], -1) });
+        alt(pgSteps, 'C', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [3, 4, 0.84, 1], [6, 0, 0.82, 0], [8, 0, 0.92, 0], [10, 2, 0.82, 0],
+            [12, 4, 0.84, 1], [14, 3, 0.8, 0], [15, 2, 0.78, 0]
+        ], -1) });
+        alt(pgSteps, 'D', { steps: stepHits(key, [
+            [0, 4, 0.88, 0], [2, 4, 0.76, 0], [4, 2, 0.8, 1], [6, 0, 0.86, 0], [8, 4, 0.88, 0],
+            [10, 2, 0.82, 1], [12, 0, 0.84, 0], [13, 0, 0.76, 0], [14, 1, 0.8, 1], [15, 0, 0.78, 0]
+        ], -1) });
+
+        const pgRoll = roll('pg_roll', twoBars(key, [
+            [0, 2, 4, 0.84], [2, 2, 7, 0.8], [4, 1, 6, 0.78], [5, 1, 4, 0.8], [6, 2, 2, 0.82],
+            [8, 1, 4, 0.84], [9, 1, 5, 0.78], [10, 2, 4, 0.82], [12, 1, 2, 0.78], [13, 1, 1, 0.76], [14, 2, 0, 0.8]
         ], [
-            [0, 2, 4, 0.86], [2, 2, 7, 0.82], [4, 1, 9, 0.86], [5, 1, 7, 0.8], [6, 2, 6, 0.82], [8, 1, 4, 0.82], [9, 1, 6, 0.84], [10, 2, 7, 0.88], [12, 2, 4, 0.84], [14, 2, 2, 0.82]
+            [0, 2, 4, 0.84], [2, 2, 7, 0.8], [4, 1, 9, 0.84], [5, 1, 7, 0.78], [6, 2, 6, 0.8],
+            [8, 1, 4, 0.8], [9, 1, 6, 0.82], [10, 2, 7, 0.86], [12, 2, 4, 0.82], [14, 2, 2, 0.8]
         ]), 2);
-        lead.alt = {
-            B: { bars: 2, notes: twoBars(key, [[0, 2, 2, 0.85], [2, 1, 4, 0.82], [3, 1, 6, 0.84], [4, 2, 7, 0.88], [6, 2, 6, 0.82], [8, 2, 4, 0.84], [10, 1, 6, 0.82], [11, 1, 7, 0.84], [12, 2, 9, 0.88], [14, 2, 7, 0.84]], [[0, 2, 4, 0.86], [2, 1, 2, 0.8], [3, 1, 4, 0.84], [4, 2, 6, 0.86], [6, 1, 7, 0.84], [7, 1, 9, 0.86], [8, 2, 7, 0.86], [10, 2, 6, 0.82], [12, 2, 4, 0.84], [14, 2, 2, 0.82]]) },
-            C: { bars: 1, notes: line(key, [[0, 4, 4, 0.82], [4, 2, 2, 0.8], [6, 2, 4, 0.82], [8, 4, 7, 0.86], [12, 2, 6, 0.8], [14, 2, 4, 0.82]]) },
-            D: { bars: 2, notes: twoBars(key, [[0, 1, 4, 0.86], [1, 1, 6, 0.8], [2, 1, 7, 0.86], [3, 2, 9, 0.88], [5, 1, 7, 0.8], [6, 1, 6, 0.82], [7, 1, 4, 0.84], [8, 2, 6, 0.84], [10, 1, 7, 0.84], [11, 1, 9, 0.86], [12, 2, 7, 0.86], [14, 2, 6, 0.82]], [[0, 1, 4, 0.86], [1, 1, 2, 0.8], [2, 1, 4, 0.82], [3, 2, 6, 0.86], [5, 1, 7, 0.82], [6, 1, 9, 0.86], [7, 1, 7, 0.84], [8, 2, 6, 0.84], [10, 2, 4, 0.82], [12, 2, 2, 0.82], [14, 2, 4, 0.84]]) }
-        };
+        alt(pgRoll, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 2, 2, 0.82], [2, 1, 4, 0.8], [3, 1, 6, 0.82], [4, 2, 7, 0.86], [6, 2, 6, 0.8],
+            [8, 2, 4, 0.82], [10, 1, 6, 0.8], [11, 1, 7, 0.82], [12, 2, 9, 0.86], [14, 2, 7, 0.82]
+        ], [
+            [0, 2, 4, 0.84], [2, 1, 2, 0.78], [3, 1, 4, 0.82], [4, 2, 6, 0.84], [6, 1, 7, 0.82],
+            [7, 1, 9, 0.84], [8, 2, 7, 0.84], [10, 2, 6, 0.8], [12, 2, 4, 0.82], [14, 2, 2, 0.8]
+        ]) });
+        alt(pgRoll, 'C', { bars: 1, notes: line(key, [
+            [0, 4, 4, 0.8], [4, 2, 2, 0.78], [6, 2, 4, 0.8], [8, 4, 7, 0.84], [12, 2, 6, 0.78], [14, 2, 4, 0.8]
+        ]) });
+
+        const pgKeys = node('pg_keys', 'keys', { root: 0, voice: 'TRIAD', gate: 0.5, level: 0.58 });
+        const pgBass = node('pg_bass', 'bass', { mode: 'Growl', tone: 0.52, det: 0.2, glide: 0.16, cutoff: 0.52, level: 0.66 });
+        const pgSynth = node('pg_synth', 'synth', {
+            voice: 'POLY', wave: 'TRI', detune: 0.12, cutoff: 0.48, peak: 0.22, opens: 0.42,
+            pitch: 0, glide: 0, attack: 0.02, decay: 0.26, sustain: 0.32, release: 0.22, level: 0.48
+        });
+        const pgWave = wave('pg_wave', [8, 11, 14, 15, 13, 10, 7, 5, 4, 6, 9, 12, 13, 12, 10, 7], { table: 10, pitch: 6, level: 0.44 });
+        const pgWind = node('pg_wind', 'wind', { pucker: 0.42, gusts: 0.42, tone: 0.56, pitch: 0, attack: 0.05, release: 0.3, level: 0.42 });
+        const pgKazoo = node('pg_kazoo', 'kazoo', { buzz: 0.54, tone: 0.54, level: 0.56 });
+        const pgKick = noise('pg_kick', 'Kick', { tone: 0.36, decay: 0.28, level: 0.76 });
+        const pgSnare = noise('pg_snare', 'Snare', { tone: 0.55, decay: 0.18, level: 0.56 });
+        const pgHat = noise('pg_hat', 'Hat', { tone: 0.7, decay: 0.05, level: 0.34 });
+        const pgFilter = node('pg_filter', 'filter', { mode: 'LP', cutoff: 0.54, res: 0.26, mix: 0.88 });
+        const pgDelay = node('pg_delay', 'delay', { feedback: 0.32, time: 0.24, mix: 0.22 });
+        const pgBitcrush = node('pg_bitcrush', 'bitcrush', { bits: 8, rate: 0.56, mix: 0.3 });
+        const pgDelay2 = node('pg_delay2', 'delay', { feedback: 0.3, time: 0.18, mix: 0.2 });
+        const pgDrive = node('pg_drive', 'drive', { gain: 0.26, tone: 0.58, mix: 0.38 });
+        const pgEnv = node('pg_env', 'envelope', { attack: 0.02, decay: 0.26, depth: 0.22 });
+        const pgLfo = node('pg_lfo', 'lfo', { rate: 1.2, depth: 0.18, shape: 'TRI' });
+        const pgHeart = node('pg_heart', 'heart', { rate: 1, depth: 0.16 });
+        const pgPslide = node('pg_pslide', 'pitchslide', { time: 0.3, depth: 0.04 });
+
         list.push(cleanPatch({
             name: 'Pocket Galaxy', bpm: 118, swing: 0.1, key,
-            nodes: [
-                arp, wave, bassRow, lead,
-                { id: 'pg_keys', type: 'keys', x: 540, y: 20, params: { root: 0, voice: 'TRIAD', gate: 0.55, level: 0.64 } },
-                { id: 'pg_synth', type: 'synth', x: 800, y: 20, params: { voice: 'POLY', wave: 'TRI', detune: 0.14, cutoff: 0.5, peak: 0.3, opens: 0.5, pitch: 0, glide: 0, attack: 0.02, decay: 0.28, sustain: 0.38, release: 0.24, level: 0.62 } },
-                { id: 'pg_snare', type: 'noise', x: 1060, y: 20, params: { mode: 'Snare', tone: 0.58, decay: 0.2, level: 0.72 } },
-                { id: 'pg_drive', type: 'drive', x: 1320, y: 20, params: { gain: 0.32, tone: 0.62, mix: 0.5 } },
-                { id: 'pg_bass', type: 'bass', x: 280, y: 300, params: { mode: 'Growl', tone: 0.58, det: 0.28, glide: 0.22, cutoff: 0.6, level: 0.84 } },
-                { id: 'pg_filter', type: 'filter', x: 540, y: 300, params: { mode: 'LP', cutoff: 0.55, res: 0.32, mix: 0.9 } },
-                { id: 'pg_kick', type: 'noise', x: 800, y: 330, params: { mode: 'Kick', tone: 0.36, decay: 0.3, level: 0.86 } },
-                { id: 'pg_hat', type: 'noise', x: 1060, y: 300, params: { mode: 'Hat', tone: 0.72, decay: 0.055, level: 0.42 } },
-                { id: 'pg_env', type: 'envelope', x: 1320, y: 310, params: { attack: 0.02, decay: 0.3, depth: 0.45 } },
-                { id: 'pg_wind', type: 'wind', x: 280, y: 570, params: { pucker: 0.42, gusts: 0.5, tone: 0.62, pitch: 0, attack: 0.06, release: 0.4, level: 0.56 } },
-                { id: 'pg_kazoo', type: 'kazoo', x: 540, y: 570, params: { buzz: 0.68, tone: 0.55, level: 0.64 } },
-                { id: 'pg_bitcrush', type: 'bitcrush', x: 800, y: 570, params: { bits: 7, rate: 0.55, mix: 0.35 } },
-                { id: 'pg_delay', type: 'delay', x: 1060, y: 570, params: { feedback: 0.4, time: 0.24, mix: 0.26 } },
-                { id: 'pg_lfo', type: 'lfo', x: 1320, y: 580, params: { rate: 1.2, depth: 0.3, shape: 'TRI' } },
-                { id: 'pg_heart', type: 'heart', x: 1620, y: 20, params: { rate: 1, depth: 0.3 } },
-                { id: 'pg_pslide', type: 'pitchslide', x: 1620, y: 235, params: { time: 0.3, depth: 0.22 } },
-                { id: 'pg_rand', type: 'random', x: 1620, y: 400, params: { rate: 3, smooth: 0.35, depth: 0.3 } },
-                mixer(1620, 580, [0.8, 0.66, 0.42, 0.86, 0.66, 0.6, 0.64])
-            ],
+            nodes: layout([
+                [pgArp, pgSteps, pgRoll, pgKeys, pgEnv, pgLfo, pgHeart, pgPslide],
+                [pgBass, pgSynth, pgWave, pgWind, pgKazoo, pgKick, pgSnare, pgHat],
+                [pgFilter, pgDelay, pgBitcrush, pgDelay2, pgDrive],
+                [mixer(0, 0, [0.58, 0.38, 0.38, 0.5, 0.64, 0.44, 0.5], 0.78)]
+            ]),
             wires: [
-                { from: 'pg_arp', to: 'pg_wave', port: 'in' }, { from: 'pg_wave', to: 'mixer_master', port: 'ch6' },
-                { from: 'pg_keys', to: 'pg_synth', port: 'in' }, { from: 'pg_synth', to: 'mixer_master', port: 'ch7' },
-                { from: 'pg_snare', to: 'pg_drive', port: 'in' }, { from: 'pg_drive', to: 'mixer_master', port: 'ch2' },
-                { from: 'pg_kick', to: 'mixer_master', port: 'ch1' }, { from: 'pg_hat', to: 'mixer_master', port: 'ch3' },
-                { from: 'pg_steps', to: 'pg_bass', port: 'in' }, { from: 'pg_bass', to: 'pg_filter', port: 'in' }, { from: 'pg_filter', to: 'mixer_master', port: 'ch4' },
-                { from: 'pg_roll', to: 'pg_wind', port: 'in' }, { from: 'pg_wind', to: 'pg_kazoo', port: 'in' }, { from: 'pg_kazoo', to: 'pg_bitcrush', port: 'in' }, { from: 'pg_bitcrush', to: 'pg_delay', port: 'in' }, { from: 'pg_delay', to: 'mixer_master', port: 'ch5' },
-                { from: 'pg_env', to: 'pg_filter', port: 'p:cutoff' },
-                { from: 'pg_lfo', to: 'pg_synth', port: 'p:cutoff' },
-                { from: 'pg_heart', to: 'pg_delay', port: 'p:mix' },
-                { from: 'pg_pslide', to: 'pg_wave', port: 'p:pitch' },
-                { from: 'pg_rand', to: 'pg_bitcrush', port: 'p:bits' }
+                W('pg_steps', 'pg_bass'), W('pg_bass', 'pg_filter'), M('pg_filter', 1),
+                W('pg_keys', 'pg_synth'), W('pg_synth', 'pg_delay'), M('pg_delay', 2),
+                W('pg_arp', 'pg_wave'), M('pg_wave', 3),
+                W('pg_roll', 'pg_wind'), W('pg_wind', 'pg_kazoo'), W('pg_kazoo', 'pg_bitcrush'), W('pg_bitcrush', 'pg_delay2'), M('pg_delay2', 4),
+                M('pg_kick', 5),
+                W('pg_snare', 'pg_drive'), M('pg_drive', 6),
+                M('pg_hat', 7),
+                MOD('pg_env', 'pg_filter', 'cutoff'),
+                MOD('pg_lfo', 'pg_synth', 'cutoff'),
+                MOD('pg_heart', 'pg_wind', 'gusts'),
+                MOD('pg_pslide', 'pg_wave', 'pitch')
             ],
             sections: [
-                { name: 'Launch', bars: 4, off: ['pg_kick', 'pg_snare', 'pg_bass', 'pg_wind', 'pg_kazoo'], pat: 'A', fill: false, sweep: 'lp-in' },
-                { name: 'Orbit', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Comet', bars: 4, off: ['pg_synth', 'pg_hat'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Launch', bars: 4, off: ['pg_bass', 'pg_kick', 'pg_snare', 'pg_wind', 'pg_kazoo'], pat: 'A', fill: false, sweep: 'lp-in' },
+                { name: 'Orbit', bars: 8, off: ['pg_wind', 'pg_kazoo'], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Comet', bars: 4, off: ['pg_kick', 'pg_snare', 'pg_synth'], pat: 'B', fill: false, sweep: 'none' },
                 { name: 'Nova', bars: 8, off: [], pat: 'A', fill: true, sweep: 'none' },
-                { name: 'Encore', bars: 4, off: ['pg_snare', 'pg_bass'], pat: 'D', fill: false, sweep: 'none' },
-                { name: 'Home', bars: 4, off: ['pg_kick', 'pg_snare', 'pg_hat', 'pg_bass'], pat: 'C', fill: false, sweep: 'fade-out' }
+                { name: 'Encore', bars: 4, off: ['pg_bass', 'pg_wind', 'pg_kazoo'], pat: 'D', fill: false, sweep: 'none' },
+                { name: 'Home', bars: 4, off: ['pg_bass', 'pg_kick', 'pg_snare', 'pg_hat', 'pg_wind', 'pg_kazoo'], pat: 'C', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));
@@ -767,113 +955,119 @@ export const PRESETS = (() => {
 
     // 11 ----------------------------------------------------------- Vice Horizon
     {
-        // F# minor — Vice City sunset cruise: pulse lead, glass wave arps, lush poly synth, FM bass, flute on the wind.
-        const key = { root: 6, scale: 'minor' };
-        const bassRow = steps('vh_steps', 0, 0, key, stepHits(key, [
-            [0, 0, 0.95, 0], [2, 0, 0.86, 1], [4, 0, 0.88, 0], [6, 4, 0.84, 0], [7, 2, 0.8, 0],
-            [8, 0, 0.95, 0], [10, 0, 0.86, 1], [12, 4, 0.88, 0], [14, 2, 0.82, 0], [15, 5, 0.8, 0]
-        ], -1));
-        bassRow.alt = {
-            B: { steps: stepHits(key, [[0, 0, 0.95, 0], [2, 0, 0.84, 1], [3, 4, 0.8, 0], [4, 0, 0.86, 0], [6, 2, 0.82, 0], [8, 0, 0.95, 0], [10, 5, 0.84, 1], [11, 4, 0.8, 0], [12, 2, 0.84, 0], [14, 0, 0.82, 0], [15, 4, 0.78, 0]], -1) },
-            C: { steps: stepHits(key, [[0, 0, 0.92, 0], [4, 0, 0.82, 0], [7, 4, 0.78, 0], [8, 0, 0.9, 0], [12, 2, 0.82, 0], [14, 0, 0.78, 0]], -1) },
-            D: { steps: stepHits(key, [[0, 0, 0.97, 0], [1, 0, 0.72, 0], [2, 0, 0.88, 1], [3, 4, 0.82, 0], [4, 0, 0.88, 0], [5, 0, 0.72, 0], [6, 4, 0.84, 0], [7, 5, 0.82, 0], [8, 0, 0.97, 0], [9, 0, 0.72, 0], [10, 0, 0.88, 1], [11, 4, 0.84, 0], [12, 2, 0.88, 0], [13, 4, 0.82, 0], [14, 5, 0.86, 0], [15, 6, 0.84, 0]], -1) }
-        };
-        const lead = roll('vh_roll', 0, 0, key, twoBars(key, [
-            [0, 3, 4, 0.86], [3, 1, 6, 0.78], [4, 2, 7, 0.88], [6, 2, 6, 0.82], [8, 1, 4, 0.82], [9, 1, 5, 0.8], [10, 2, 2, 0.84], [12, 2, 4, 0.86], [14, 2, 6, 0.84]
+        // F# minor, 100 — neon night-drive synthwave: four-on-the-floor kick,
+        // gated snare, offbeat hats, FM bass breathing with a heartbeat, warm
+        // poly chords, a pitch-sliding lead, a glassy arp and wind sighs.
+        const key = k11;
+        const vhSteps = steps('vh_steps_bass', stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.72, 0], [4, 0, 0.86, 0], [6, 0, 0.72, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.74, 0], [11, 7, 0.82, 1], [12, 0, 0.86, 0], [14, 4, 0.8, 0], [15, 2, 0.76, 0]
+        ], -1), { gate: 0.72 });
+        alt(vhSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.9, 0], [4, 5, 0.78, 1], [6, 4, 0.76, 0], [8, 0, 0.88, 0], [12, 2, 0.8, 0], [14, 4, 0.78, 0]
+        ], -1) });
+        alt(vhSteps, 'C', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.78, 0], [3, 0, 0.72, 0], [4, 7, 0.86, 1], [6, 0, 0.76, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.78, 0], [11, 5, 0.8, 0], [12, 4, 0.84, 1], [14, 2, 0.8, 0], [15, 0, 0.76, 0]
+        ], -1) });
+
+        const vhChordRoll = roll('vh_roll_chords', midiChordBars([
+            [[0, 15, [54, 61, 66, 69], 0.78]],
+            [[0, 15, [50, 57, 62, 66], 0.78]],
+            [[0, 15, [57, 61, 64, 69], 0.78]],
+            [[0, 15, [52, 59, 64, 68], 0.78]]
+        ]), 4);
+        alt(vhChordRoll, 'B', { bars: 4, notes: midiChordBars([
+            [[0, 15, [54, 61, 66, 69], 0.78]],
+            [[0, 15, [52, 59, 64, 68], 0.78]],
+            [[0, 15, [50, 57, 62, 66], 0.78]],
+            [[0, 15, [57, 61, 64, 69], 0.78]]
+        ]) });
+
+        const vhLead = roll('vh_roll_lead', twoBars(key, [
+            [0, 3, 4, 0.84], [4, 2, 7, 0.8], [6, 2, 6, 0.76], [8, 4, 9, 0.86], [12, 2, 7, 0.8], [14, 2, 6, 0.78]
         ], [
-            [0, 2, 7, 0.9], [2, 1, 6, 0.8], [3, 1, 5, 0.8], [4, 2, 4, 0.86], [6, 1, 6, 0.82], [7, 1, 7, 0.86], [8, 2, 4, 0.86], [10, 1, 3, 0.8], [11, 1, 2, 0.8], [12, 2, 1, 0.82], [14, 2, 4, 0.86]
+            [0, 3, 5, 0.82], [4, 2, 2, 0.78], [6, 2, 5, 0.78], [8, 3, 4, 0.84], [11, 1, 2, 0.74], [12, 4, 7, 0.86]
         ]), 2);
-        lead.alt = {
-            B: { bars: 2, notes: twoBars(key, [
-                [0, 2, 7, 0.88], [2, 2, 6, 0.82], [4, 3, 5, 0.86], [7, 1, 4, 0.8], [8, 2, 6, 0.86], [10, 1, 7, 0.84], [11, 1, 8, 0.86], [12, 2, 7, 0.88], [14, 2, 4, 0.84]
-            ], [
-                [0, 2, 8, 0.9], [2, 1, 7, 0.82], [3, 1, 6, 0.82], [4, 2, 5, 0.86], [6, 2, 4, 0.82], [8, 1, 6, 0.84], [9, 1, 7, 0.84], [10, 2, 6, 0.86], [12, 2, 5, 0.84], [14, 2, 4, 0.84]
-            ]) },
-            C: { bars: 1, notes: line(key, [[0, 4, 7, 0.84], [4, 2, 6, 0.8], [6, 2, 4, 0.82], [8, 4, 2, 0.82], [12, 2, 4, 0.8], [14, 2, 6, 0.82]]) },
-            D: { bars: 2, notes: twoBars(key, [
-                [0, 1, 4, 0.88], [1, 1, 6, 0.82], [2, 1, 7, 0.88], [3, 2, 8, 0.9], [5, 1, 7, 0.82], [6, 1, 6, 0.82], [7, 1, 4, 0.84], [8, 2, 6, 0.86], [10, 1, 7, 0.84], [11, 1, 8, 0.86], [12, 2, 7, 0.88], [14, 2, 6, 0.86]
-            ], [
-                [0, 1, 7, 0.88], [1, 1, 8, 0.84], [2, 2, 7, 0.9], [4, 1, 6, 0.84], [5, 1, 7, 0.82], [6, 2, 8, 0.84], [8, 2, 7, 0.88], [10, 2, 4, 0.84], [12, 4, 7, 0.88]
-            ]) }
-        };
-        const padRoll = roll('vh_roll_pad', 0, 0, key, tileBars(key, [
-            [[0, 8, 0, 0.82], [0, 8, 2, 0.78], [0, 8, 4, 0.8], [8, 8, 5, 0.8], [8, 8, 0, 0.74], [8, 8, 2, 0.78]],
-            [[0, 8, 6, 0.8], [0, 8, 1, 0.74], [0, 8, 3, 0.78], [8, 8, 3, 0.8], [8, 8, 5, 0.74], [8, 8, 0, 0.78]]
-        ]), 2);
-        padRoll.alt = {
-            B: { bars: 2, notes: tileBars(key, [
-                [[0, 8, 0, 0.84], [0, 8, 2, 0.78], [0, 8, 4, 0.8], [8, 8, 6, 0.8], [8, 8, 1, 0.74], [8, 8, 3, 0.78]],
-                [[0, 8, 5, 0.8], [0, 8, 0, 0.74], [0, 8, 2, 0.78], [8, 8, 3, 0.82], [8, 8, 5, 0.76], [8, 8, 0, 0.8]]
-            ]) },
-            D: { bars: 2, notes: tileBars(key, [
-                [[0, 8, 0, 0.86], [0, 8, 2, 0.8], [0, 8, 4, 0.82], [0, 8, 7, 0.76], [8, 8, 5, 0.84], [8, 8, 0, 0.78], [8, 8, 2, 0.8], [8, 8, 6, 0.76]],
-                [[0, 8, 6, 0.84], [0, 8, 1, 0.78], [0, 8, 3, 0.8], [0, 8, 8, 0.74], [8, 8, 3, 0.84], [8, 8, 5, 0.78], [8, 8, 0, 0.8], [8, 8, 7, 0.76]]
-            ]) }
-        };
-        const arp = { id: 'vh_arp', type: 'arp', x: 0, y: 0, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.56 }, data: { notes: arpNotes(key, [0, 2, 4, 6, 7]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [5, 0, 2, 4, 6]) },
-            C: { notes: arpNotes(key, [3, 5, 0, 2]) },
-            D: { notes: arpNotes(key, [0, 2, 4, 6], 1) }
-        };
-        const nodes = [
-            bassRow, lead, padRoll, arp,
-            { id: 'vh_pulse', type: 'pulse', params: { width: 0.36, pitch: 0, level: 0.74 } },
-            { id: 'vh_wave', type: 'wave', params: { table: 7, pitch: 12, level: 0.58 } },
-            { id: 'vh_synth', type: 'synth', params: { voice: 'POLY', wave: 'SAW', detune: 0.28, cutoff: 0.48, peak: 0.26, opens: 0.4, pitch: 0, glide: 0, attack: 0.35, decay: 0.6, sustain: 0.62, release: 0.8, level: 0.6 } },
-            { id: 'vh_bass', type: 'bass', params: { mode: 'FM', tone: 0.4, det: 0.12, glide: 0.06, cutoff: 0.6, level: 0.85 } },
-            { id: 'vh_kick', type: 'noise', params: { mode: 'Kick', tone: 0.38, decay: 0.3, level: 0.88 } },
-            { id: 'vh_clap', type: 'noise', params: { mode: 'Clap', tone: 0.58, decay: 0.24, level: 0.68 } },
-            { id: 'vh_hat', type: 'noise', params: { mode: 'Hat', tone: 0.74, decay: 0.06, level: 0.42 } },
-            { id: 'vh_wind', type: 'wind', params: { pucker: 0.45, gusts: 0.5, tone: 0.62, pitch: 0, attack: 0.08, release: 0.45, level: 0.62 } },
-            { id: 'vh_flute', type: 'flute', params: { tone: 0.64, breath: 0.34, level: 0.68 } },
-            { id: 'vh_drive', type: 'drive', params: { gain: 0.3, tone: 0.62, mix: 0.45 } },
-            { id: 'vh_delay', type: 'delay', params: { feedback: 0.4, time: 0.32, mix: 0.3 } },
-            { id: 'vh_butter', type: 'butter', params: { fat: 0.52, mix: 0.7, level: 0.8 } },
-            { id: 'vh_filter', type: 'filter', params: { mode: 'LP', cutoff: 0.52, res: 0.34, mix: 0.9 } },
-            { id: 'vh_filter2', type: 'filter', params: { mode: 'BP', cutoff: 0.58, res: 0.3, mix: 0.82 } },
-            { id: 'vh_bitcrush', type: 'bitcrush', params: { bits: 7, rate: 0.42, mix: 0.38 } },
-            { id: 'vh_reverb', type: 'reverb', params: { length: 0.74, dark: 0.46, mix: 0.36 } },
-            { id: 'vh_reverb2', type: 'reverb', params: { length: 0.42, dark: 0.4, mix: 0.24 } },
-            { id: 'vh_delay2', type: 'delay', params: { feedback: 0.44, time: 0.24, mix: 0.3 } },
-            { id: 'vh_lfo', type: 'lfo', params: { rate: 0.3, depth: 0.36, shape: 'SINE' } },
-            { id: 'vh_env', type: 'envelope', params: { attack: 0.03, decay: 0.32, depth: 0.32 } },
-            { id: 'vh_env2', type: 'envelope', params: { attack: 0.04, decay: 0.36, depth: 0.3 } },
-            { id: 'vh_heart', type: 'heart', params: { rate: 1, depth: 0.3 } },
-            mixer(0, 0, [0.78, 0.84, 0.6, 0.66, 0.84, 0.68, 0.44, 0.66])
-        ];
-        const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+        alt(vhLead, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 4, 7, 0.82], [4, 2, 9, 0.84], [8, 3, 6, 0.78], [12, 2, 4, 0.78], [14, 2, 2, 0.74]
+        ], [
+            [0, 4, 5, 0.8], [4, 2, 4, 0.78], [8, 4, 2, 0.8], [12, 2, 4, 0.76], [14, 2, 7, 0.82]
+        ]) });
+        alt(vhLead, 'C', { bars: 2, notes: twoBars(key, [
+            [0, 2, 7, 0.86], [2, 2, 9, 0.8], [4, 2, 7, 0.8], [6, 2, 6, 0.78], [8, 3, 4, 0.84], [12, 2, 7, 0.82], [14, 2, 9, 0.86]
+        ], [
+            [0, 2, 9, 0.84], [2, 2, 7, 0.8], [4, 2, 6, 0.8], [6, 2, 4, 0.8], [8, 4, 5, 0.82], [12, 2, 4, 0.82], [14, 2, 2, 0.78]
+        ]) });
+
+        const vhArp = arp('vh_arp', arpNotes(key, [0, 2, 4, 7, 9]), { mode: 'Up-Down', rate: '1/8', octaves: 1, gate: 0.65 });
+        alt(vhArp, 'B', { notes: arpNotes(key, [2, 4, 7, 9, 11]) });
+        alt(vhArp, 'C', { notes: arpNotes(key, [0, 4, 2, 7, 9]) });
+
+        const vhAir = roll('vh_roll_air', line(key, [[0, 15, 2, 0.78], [16, 15, 5, 0.76]], -1), 2);
+        alt(vhAir, 'B', { bars: 2, notes: line(key, [[0, 15, 7, 0.78], [16, 15, 4, 0.76]], -1) });
+
+        const vhKick = noise('vh_kick', 'Kick', { tone: 0.34, decay: 0.26, level: 0.78 },
+            [1, 0, 0, 0, 0.82, 0, 0, 0, 1, 0, 0, 0, 0.82, 0, 0, 0.55]);
+        const vhSnare = noise('vh_snare', 'Snare', { tone: 0.52, decay: 0.2, level: 0.56 },
+            [0, 0, 0, 0, 0.92, 0, 0, 0, 0, 0, 0, 0, 0.95, 0, 0, 0.4]);
+        const vhHat = noise('vh_hat', 'Hat', { tone: 0.72, decay: 0.045, level: 0.32 },
+            [0, 0, 0.9, 0, 0, 0, 0.85, 0.3, 0, 0, 0.9, 0, 0, 0, 0.85, 0.35]);
+        const vhBass = node('vh_bass', 'bass', { mode: 'FM', tone: 0.48, det: 0.16, glide: 0.08, cutoff: 0.52, level: 0.68 });
+        const vhChords = node('vh_chords', 'synth', {
+            voice: 'POLY', wave: 'SAW', detune: 0.22, cutoff: 0.4, peak: 0.18, opens: 0.3,
+            pitch: 0, glide: 0, attack: 0.06, decay: 0.5, sustain: 0.55, release: 0.45, level: 0.54
+        });
+        const vhLeadSynth = node('vh_lead', 'synth', {
+            voice: 'MONO', wave: 'SAW', detune: 0.15, cutoff: 0.52, peak: 0.3, opens: 0.5,
+            pitch: 0, glide: 0.08, attack: 0.012, decay: 0.24, sustain: 0.36, release: 0.22, level: 0.6
+        });
+        const vhWave = wave('vh_wave', [8, 12, 14, 15, 13, 10, 8, 6, 5, 6, 8, 10, 11, 10, 9, 7], { table: 6, pitch: 0, level: 0.56 });
+        const vhWind = node('vh_wind', 'wind', { pucker: 0.4, gusts: 0.36, tone: 0.52, pitch: 0, attack: 0.22, release: 0.9, level: 0.44 });
+        const vhFilter = node('vh_filter', 'filter', { mode: 'LP', cutoff: 0.52, res: 0.22, mix: 0.9 });
+        const vhFilter2 = node('vh_filter2', 'filter', { mode: 'BP', cutoff: 0.48, res: 0.18, mix: 0.78 });
+        const vhDelay = node('vh_delay', 'delay', { feedback: 0.34, time: 0.3, mix: 0.22 });
+        const vhDelay2 = node('vh_delay2', 'delay', { feedback: 0.36, time: 0.26, mix: 0.2 });
+        const vhReverb = node('vh_reverb', 'reverb', { length: 0.7, dark: 0.45, mix: 0.28 });
+        const vhReverb2 = node('vh_reverb2', 'reverb', { length: 0.6, dark: 0.5, mix: 0.24 });
+        const vhBitcrush = node('vh_bitcrush', 'bitcrush', { bits: 9, rate: 0.55, mix: 0.22 });
+        const vhHeart = node('vh_heart', 'heart', { rate: 1.1, depth: 0.16 });
+        const vhPslide = node('vh_pslide', 'pitchslide', { time: 0.35, depth: 0.045 });
+        const vhEnv = node('vh_env', 'envelope', { attack: 0.02, decay: 0.32, depth: 0.22 });
+        const vhEnv2 = node('vh_env2', 'envelope', { attack: 0.3, decay: 1.2, depth: 0.25 });
+        const vhLfo = node('vh_lfo', 'lfo', { rate: 0.22, depth: 0.2, shape: 'SINE' });
+        const vhLfo2 = node('vh_lfo2', 'lfo', { rate: 0.35, depth: 0.14, shape: 'TRI' });
+        const vhRand = node('vh_rand', 'random', { rate: 1.5, smooth: 0.6, depth: 0.12 });
+
         list.push(cleanPatch({
-            name: 'Vice Horizon', bpm: 100, swing: 0.08, key,
-            nodes: packColumns([
-                [byId.vh_steps, byId.vh_roll, byId.vh_roll_pad, byId.vh_arp],
-                [byId.vh_lfo, byId.vh_env, byId.vh_env2, byId.vh_heart],
-                [byId.vh_pulse, byId.vh_wave, byId.vh_synth, byId.vh_bass],
-                [byId.vh_drive, byId.vh_delay, byId.vh_kick, byId.vh_clap, byId.vh_hat],
-                [byId.vh_butter, byId.vh_filter, byId.vh_filter2, byId.vh_bitcrush, byId.vh_reverb],
-                [byId.vh_reverb2, byId.vh_delay2, byId.vh_wind, byId.vh_flute],
-                [byId.mixer_master]
+            name: 'Vice Horizon', bpm: 100, swing: 0.06, key,
+            nodes: layout([
+                [vhSteps, vhArp, vhChordRoll, vhLead, vhAir, vhHeart, vhPslide, vhEnv, vhEnv2, vhLfo, vhLfo2, vhRand],
+                [vhKick, vhSnare, vhHat, vhBass, vhChords, vhLeadSynth, vhWave, vhWind],
+                [vhFilter, vhFilter2, vhDelay, vhDelay2, vhReverb, vhReverb2, vhBitcrush],
+                [mixer(0, 0, [0.8, 0.78, 0.72, 0.62, 0.58, 0.7, 0.68, 0.5], 0.86)]
             ]),
             wires: [
-                { from: 'vh_roll', to: 'vh_pulse', port: 'in' }, { from: 'vh_pulse', to: 'vh_drive', port: 'in' }, { from: 'vh_drive', to: 'vh_delay', port: 'in' }, { from: 'vh_delay', to: 'mixer_master', port: 'ch1' },
-                { from: 'vh_steps', to: 'vh_bass', port: 'in' }, { from: 'vh_bass', to: 'vh_butter', port: 'in' }, { from: 'vh_butter', to: 'mixer_master', port: 'ch2' },
-                { from: 'vh_arp', to: 'vh_wave', port: 'in' }, { from: 'vh_wave', to: 'vh_filter2', port: 'in' }, { from: 'vh_filter2', to: 'vh_bitcrush', port: 'in' }, { from: 'vh_bitcrush', to: 'mixer_master', port: 'ch3' },
-                { from: 'vh_roll_pad', to: 'vh_synth', port: 'in' }, { from: 'vh_synth', to: 'vh_filter', port: 'in' }, { from: 'vh_filter', to: 'vh_reverb', port: 'in' }, { from: 'vh_reverb', to: 'mixer_master', port: 'ch4' },
-                { from: 'vh_kick', to: 'mixer_master', port: 'ch5' },
-                { from: 'vh_clap', to: 'vh_reverb2', port: 'in' }, { from: 'vh_reverb2', to: 'mixer_master', port: 'ch6' },
-                { from: 'vh_hat', to: 'mixer_master', port: 'ch7' },
-                { from: 'vh_roll', to: 'vh_wind', port: 'in' }, { from: 'vh_wind', to: 'vh_flute', port: 'in' }, { from: 'vh_flute', to: 'vh_delay2', port: 'in' }, { from: 'vh_delay2', to: 'mixer_master', port: 'ch8' },
-                { from: 'vh_lfo', to: 'vh_filter', port: 'p:cutoff' },
-                { from: 'vh_env', to: 'vh_bass', port: 'p:cutoff' },
-                { from: 'vh_env2', to: 'vh_filter2', port: 'p:cutoff' },
-                { from: 'vh_heart', to: 'vh_wind', port: 'p:gusts' }
+                M('vh_kick', 1), M('vh_snare', 2), M('vh_hat', 3),
+                W('vh_steps_bass', 'vh_bass'), W('vh_bass', 'vh_filter'), M('vh_filter', 4),
+                W('vh_roll_chords', 'vh_chords'), W('vh_chords', 'vh_reverb'), M('vh_reverb', 5),
+                W('vh_roll_lead', 'vh_lead'), W('vh_lead', 'vh_delay'), W('vh_delay', 'vh_reverb2'), M('vh_reverb2', 6),
+                W('vh_arp', 'vh_wave'), W('vh_wave', 'vh_bitcrush'), W('vh_bitcrush', 'vh_delay2'), M('vh_delay2', 7),
+                W('vh_roll_air', 'vh_wind'), W('vh_wind', 'vh_filter2'), M('vh_filter2', 8),
+                MOD('vh_heart', 'vh_filter', 'cutoff'),
+                MOD('vh_pslide', 'vh_lead', 'pitch'),
+                MOD('vh_env', 'vh_bass', 'cutoff'),
+                MOD('vh_env2', 'vh_filter2', 'cutoff'),
+                MOD('vh_lfo', 'vh_chords', 'cutoff'),
+                MOD('vh_lfo2', 'vh_lead', 'cutoff'),
+                MOD('vh_rand', 'vh_delay2', 'feedback')
             ],
             sections: [
-                { name: 'Sunset', bars: 4, off: ['vh_bass', 'vh_kick', 'vh_clap', 'vh_hat', 'vh_wind', 'vh_flute'], pat: 'A', fill: false, sweep: 'fade-in' },
-                { name: 'Cruise', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Neon', bars: 4, off: [], pat: 'B', fill: false, sweep: 'lp-out' },
-                { name: 'Chase', bars: 6, off: [], pat: 'D', fill: true, sweep: 'none' },
-                { name: 'Outro', bars: 4, off: ['vh_bass', 'vh_kick', 'vh_clap', 'vh_hat', 'vh_wind', 'vh_flute'], pat: 'C', fill: false, sweep: 'fade-out' }
+                { name: 'Ignition', bars: 4, off: ['vh_kick', 'vh_snare', 'vh_hat', 'vh_bass', 'vh_lead'], pat: 'A', fill: false, sweep: 'lp-in' },
+                { name: 'Drive', bars: 8, off: ['vh_wind'], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Detour', bars: 4, off: ['vh_kick', 'vh_snare', 'vh_hat', 'vh_bass', 'vh_wave'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Pursuit', bars: 4, off: [], pat: 'C', fill: true, sweep: 'none' },
+                { name: 'Afterglow', bars: 4, off: ['vh_kick', 'vh_snare', 'vh_hat', 'vh_bass', 'vh_wave'], pat: 'B', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));
@@ -881,140 +1075,131 @@ export const PRESETS = (() => {
 
     // 12 ----------------------------------------------------------- Neon Verdict
     {
-        // G phrygian — Justice-style French electro: growl bass, square lead, distorted stabs, breakbeat and a kazoo hook.
-        const key = { root: 7, scale: 'phrygian' };
-        const bassRow = steps('nv_steps', 0, 0, key, stepHits(key, [
-            [0, 0, 0.96, 0], [2, 0, 0.86, 1], [3, 1, 0.82, 0], [4, 0, 0.88, 0], [6, 4, 0.84, 0], [7, 3, 0.8, 0],
-            [8, 0, 0.96, 0], [10, 0, 0.86, 1], [11, 5, 0.82, 0], [12, 4, 0.88, 0], [13, 3, 0.8, 0], [14, 1, 0.84, 0], [15, 0, 0.8, 0]
-        ], -1));
-        bassRow.alt = {
-            B: { steps: stepHits(key, [[0, 0, 0.95, 0], [2, 0, 0.84, 1], [3, 0, 0.8, 0], [5, 0, 0.82, 0], [6, 4, 0.84, 0], [8, 0, 0.95, 0], [10, 0, 0.85, 1], [11, 1, 0.8, 0], [12, 0, 0.84, 0], [14, 5, 0.84, 0], [15, 4, 0.8, 0]], -1) },
-            C: { steps: stepHits(key, [[0, 0, 0.92, 0], [4, 0, 0.8, 0], [7, 3, 0.78, 0], [8, 0, 0.9, 0], [12, 4, 0.82, 0], [14, 0, 0.8, 0]], -1) },
-            D: { steps: stepHits(key, [[0, 0, 0.97, 0], [1, 0, 0.74, 0], [2, 0, 0.88, 1], [3, 0, 0.8, 0], [4, 4, 0.88, 0], [5, 0, 0.74, 0], [6, 0, 0.86, 1], [7, 1, 0.82, 0], [8, 0, 0.97, 0], [9, 0, 0.74, 0], [10, 0, 0.88, 1], [11, 3, 0.82, 0], [12, 4, 0.88, 0], [13, 5, 0.82, 0], [14, 1, 0.86, 0], [15, 0, 0.82, 0]], -1) }
-        };
-        const lead = roll('nv_roll', 0, 0, key, twoBars(key, [
-            [0, 2, 7, 0.88], [2, 1, 6, 0.8], [3, 1, 5, 0.8], [4, 2, 4, 0.86], [6, 2, 3, 0.82], [8, 1, 4, 0.84], [9, 1, 5, 0.8], [10, 2, 6, 0.86], [12, 2, 4, 0.84], [14, 2, 1, 0.82]
+        // G phrygian, 118 — tense cyber chase: broken kick, snappy snare,
+        // acid bass pushed through butter, chip pulse lead, dark saw chords,
+        // phrygian wave arp and a filtered wind drone.
+        const key = k12;
+        const nvSteps = steps('nv_steps_bass', stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.74, 0], [3, 0, 0.78, 1], [4, 1, 0.84, 0], [6, 0, 0.76, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.78, 0], [11, 2, 0.82, 1], [12, 0, 0.86, 0], [14, 6, 0.8, 0], [15, 0, 0.76, 0]
+        ], -1), { gate: 0.7 });
+        alt(nvSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [3, 0, 0.78, 1], [4, 1, 0.84, 0], [6, 0, 0.76, 0], [8, 0, 0.92, 0],
+            [10, 4, 0.82, 0], [12, 2, 0.84, 1], [14, 0, 0.8, 0], [15, 0, 0.74, 0]
+        ], -1) });
+        alt(nvSteps, 'C', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.78, 0], [4, 0, 0.84, 0], [6, 1, 0.8, 1], [8, 0, 0.92, 0],
+            [10, 0, 0.78, 0], [12, 4, 0.84, 0], [14, 2, 0.82, 0], [15, 0, 0.78, 0]
+        ], -1) });
+
+        const nvLead = roll('nv_roll_lead', twoBars(key, [
+            [0, 2, 4, 0.86], [2, 2, 3, 0.78], [4, 3, 2, 0.8], [7, 1, 0, 0.74], [8, 2, 4, 0.84],
+            [10, 1, 5, 0.78], [11, 1, 4, 0.76], [12, 4, 2, 0.82]
         ], [
-            [0, 2, 0, 0.9], [2, 1, 1, 0.8], [3, 1, 2, 0.82], [4, 2, 3, 0.86], [6, 2, 4, 0.84], [8, 1, 5, 0.84], [9, 1, 6, 0.82], [10, 2, 7, 0.9], [12, 2, 6, 0.84], [14, 2, 5, 0.82]
+            [0, 2, 1, 0.84], [2, 2, 2, 0.78], [4, 3, 4, 0.82], [8, 2, 6, 0.86],
+            [10, 1, 5, 0.78], [11, 1, 4, 0.78], [12, 4, 0, 0.84]
         ]), 2);
-        lead.alt = {
-            B: { bars: 2, notes: twoBars(key, [
-                [0, 1, 7, 0.86], [1, 1, 7, 0.76], [2, 2, 4, 0.84], [4, 1, 7, 0.84], [5, 1, 6, 0.8], [6, 2, 5, 0.84], [8, 1, 4, 0.84], [9, 1, 3, 0.8], [10, 2, 4, 0.82], [12, 2, 1, 0.84], [14, 2, 0, 0.86]
-            ], [
-                [0, 1, 7, 0.88], [1, 1, 6, 0.78], [2, 2, 5, 0.84], [4, 2, 4, 0.82], [6, 2, 3, 0.82], [8, 2, 4, 0.84], [10, 1, 5, 0.8], [11, 1, 6, 0.84], [12, 4, 7, 0.9]
-            ]) },
-            C: { bars: 1, notes: line(key, [[0, 3, 4, 0.84], [3, 2, 6, 0.8], [6, 2, 7, 0.84], [8, 4, 4, 0.82], [12, 2, 3, 0.8], [14, 2, 1, 0.82]]) },
-            D: { bars: 2, notes: twoBars(key, [
-                [0, 1, 0, 0.9], [1, 1, 2, 0.8], [2, 1, 3, 0.82], [3, 2, 4, 0.86], [5, 1, 3, 0.8], [6, 1, 4, 0.82], [7, 1, 5, 0.86], [8, 2, 6, 0.88], [10, 1, 5, 0.82], [11, 1, 4, 0.8], [12, 2, 5, 0.84], [14, 1, 6, 0.84], [15, 1, 7, 0.88]
-            ], [
-                [0, 2, 7, 0.9], [2, 1, 6, 0.82], [3, 1, 7, 0.88], [4, 1, 6, 0.82], [5, 1, 5, 0.82], [6, 2, 4, 0.86], [8, 2, 3, 0.84], [10, 1, 4, 0.82], [11, 1, 5, 0.84], [12, 2, 7, 0.9], [14, 1, 6, 0.84], [15, 1, 5, 0.82]
-            ]) }
-        };
-        const kazooLine = roll('nv_roll_k', 0, 0, key, twoBars(key, [
-            [0, 2, 4, 0.86], [2, 2, 4, 0.78], [4, 1, 5, 0.82], [5, 1, 4, 0.8], [6, 2, 3, 0.82], [8, 2, 4, 0.86], [10, 2, 6, 0.84], [12, 1, 5, 0.8], [13, 1, 4, 0.82], [14, 2, 3, 0.82]
+        alt(nvLead, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 4, 2, 0.8], [4, 2, 1, 0.76], [6, 2, 0, 0.78], [8, 3, 4, 0.82], [12, 2, 2, 0.78], [14, 2, 0, 0.74]
         ], [
-            [0, 2, 2, 0.84], [2, 1, 3, 0.8], [3, 1, 4, 0.82], [4, 2, 5, 0.86], [6, 2, 4, 0.82], [8, 1, 3, 0.8], [9, 1, 2, 0.8], [10, 2, 1, 0.82], [12, 2, 2, 0.84], [14, 4, 0, 0.86]
-        ]), 2);
-        kazooLine.alt = {
-            B: { bars: 2, notes: twoBars(key, [
-                [0, 2, 7, 0.86], [2, 1, 6, 0.8], [3, 1, 5, 0.8], [4, 2, 4, 0.84], [6, 2, 5, 0.82], [8, 2, 6, 0.86], [10, 1, 7, 0.84], [11, 1, 6, 0.8], [12, 2, 5, 0.84], [14, 2, 4, 0.82]
-            ], [
-                [0, 2, 5, 0.86], [2, 1, 4, 0.8], [3, 1, 3, 0.8], [4, 2, 2, 0.82], [6, 2, 3, 0.82], [8, 2, 4, 0.86], [10, 1, 5, 0.84], [11, 1, 6, 0.86], [12, 2, 7, 0.88], [14, 2, 4, 0.84]
-            ]) },
-            C: { bars: 1, notes: line(key, [[0, 4, 4, 0.84], [4, 2, 3, 0.8], [6, 2, 2, 0.82], [8, 4, 0, 0.84], [12, 2, 2, 0.8], [14, 2, 4, 0.82]]) },
-            D: { bars: 2, notes: twoBars(key, [
-                [0, 1, 4, 0.88], [1, 1, 5, 0.8], [2, 1, 4, 0.82], [3, 1, 3, 0.8], [4, 2, 4, 0.86], [6, 1, 5, 0.82], [7, 1, 6, 0.86], [8, 1, 5, 0.82], [9, 1, 4, 0.82], [10, 2, 3, 0.84], [12, 2, 4, 0.86], [14, 1, 5, 0.84], [15, 1, 4, 0.82]
-            ], [
-                [0, 1, 2, 0.84], [1, 1, 3, 0.8], [2, 2, 4, 0.86], [4, 1, 5, 0.84], [5, 1, 6, 0.86], [6, 2, 5, 0.84], [8, 2, 4, 0.86], [10, 1, 3, 0.8], [11, 1, 2, 0.8], [12, 2, 1, 0.82], [14, 2, 2, 0.84]
-            ]) }
-        };
-        const stabRoll = roll('nv_roll_stab', 0, 0, key, chordBars(key, [
-            [[0, 2, [0, 2, 4], 0.92], [3, 1, [0, 2, 4], 0.82], [6, 2, [0, 2, 4, 7], 0.88], [10, 2, [5, 0, 2], 0.86], [12, 1, [5, 0, 2], 0.8], [14, 2, [5, 0, 2, 6], 0.86]],
-            [[0, 2, [3, 5, 0], 0.9], [3, 1, [3, 5, 0], 0.82], [6, 2, [3, 5, 0, 7], 0.86], [10, 2, [1, 3, 5], 0.88], [12, 1, [1, 3, 5], 0.82], [14, 2, [1, 3, 5, 7], 0.88]]
-        ]), 2);
-        stabRoll.alt = {
-            B: { bars: 2, notes: chordBars(key, [
-                [[0, 2, [0, 2, 4], 0.92], [3, 1, [0, 2, 4], 0.82], [6, 2, [0, 2, 4, 7], 0.88], [10, 2, [1, 3, 5], 0.88], [12, 1, [1, 3, 5], 0.82], [14, 2, [1, 3, 5, 7], 0.88]],
-                [[0, 2, [3, 5, 0], 0.9], [3, 1, [3, 5, 0], 0.82], [6, 2, [3, 5, 0, 7], 0.86], [10, 2, [4, 6, 1], 0.88], [12, 1, [4, 6, 1], 0.82], [14, 2, [4, 6, 1, 7], 0.88]]
-            ]) },
-            C: { bars: 1, notes: chordBars(key, [
-                [[0, 2, [0, 2, 4], 0.9], [4, 2, [0, 2, 4], 0.82], [8, 2, [5, 0, 2], 0.88], [12, 2, [5, 0, 2], 0.82]]
-            ]) },
-            D: { bars: 2, notes: chordBars(key, [
-                [[0, 1, [0, 2, 4], 0.92], [2, 1, [0, 2, 4], 0.84], [3, 1, [0, 2, 4], 0.82], [6, 2, [0, 2, 4, 7], 0.9], [8, 1, [5, 0, 2], 0.88], [10, 1, [5, 0, 2], 0.84], [11, 1, [5, 0, 2], 0.82], [14, 2, [5, 0, 2, 6], 0.88]],
-                [[0, 1, [3, 5, 0], 0.92], [2, 1, [3, 5, 0], 0.84], [3, 1, [3, 5, 0], 0.82], [6, 2, [3, 5, 0, 7], 0.9], [8, 1, [1, 3, 5], 0.88], [10, 1, [1, 3, 5], 0.84], [11, 1, [1, 3, 5], 0.82], [14, 2, [1, 3, 5, 7], 0.9]]
-            ]) }
-        };
-        const arp = { id: 'nv_arp', type: 'arp', x: 0, y: 0, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.55 }, data: { notes: arpNotes(key, [0, 2, 4, 6, 7]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [5, 0, 2, 4, 6]) },
-            C: { notes: arpNotes(key, [3, 5, 0, 2]) },
-            D: { notes: arpNotes(key, [0, 2, 4, 6], 1) }
-        };
-        const brk = { id: 'nv_break', type: 'break', x: 0, y: 0, params: { speed: 1, pitch: 0, crunch: 0.48, level: 0.66 }, data: { slices: [2, 2, 1, 2, 2, 6, 1, 2, 2, 2, 1, 2, 10, 6, 11, 4] } };
-        brk.alt = {
-            B: { slices: [2, 1, 2, 1, 2, 1, 2, 7, 2, 1, 2, 1, 4, 2, 6, 2] },
-            C: { slices: [2, 2, 0, 2, 2, 2, 0, 2, 2, 2, 0, 2, 1, 2, 4, 2] },
-            D: { slices: [0, 2, 1, 2, 3, 2, 1, 4, 0, 2, 1, 2, 5, 2, 6, 7] }
-        };
-        const nodes = [
-            bassRow, lead, kazooLine, stabRoll, arp, brk,
-            { id: 'nv_kick', type: 'noise', params: { mode: 'Kick', tone: 0.4, decay: 0.3, level: 0.9 } },
-            { id: 'nv_clap', type: 'noise', params: { mode: 'Clap', tone: 0.58, decay: 0.22, level: 0.72 } },
-            { id: 'nv_bass', type: 'bass', params: { mode: 'Growl', tone: 0.62, det: 0.32, glide: 0.22, cutoff: 0.58, level: 0.86 } },
-            { id: 'nv_synth', type: 'synth', params: { voice: 'MONO', wave: 'SQUARE', detune: 0.12, cutoff: 0.52, peak: 0.42, opens: 0.55, pitch: 0, glide: 0.08, attack: 0.006, decay: 0.24, sustain: 0.28, release: 0.14, level: 0.7 } },
-            { id: 'nv_synth2', type: 'synth', params: { voice: 'POLY', wave: 'SAW', detune: 0.24, cutoff: 0.46, peak: 0.38, opens: 0.5, pitch: 0, glide: 0, attack: 0.008, decay: 0.22, sustain: 0.2, release: 0.16, level: 0.62 } },
-            { id: 'nv_wave', type: 'wave', params: { table: 9, pitch: 12, level: 0.56 } },
-            { id: 'nv_wind', type: 'wind', params: { pucker: 0.5, gusts: 0.55, tone: 0.62, pitch: 0, attack: 0.04, release: 0.22, level: 0.58 } },
-            { id: 'nv_kazoo', type: 'kazoo', params: { buzz: 0.74, tone: 0.56, level: 0.66 } },
-            { id: 'nv_drive', type: 'drive', params: { gain: 0.48, tone: 0.58, mix: 0.62 } },
-            { id: 'nv_filter', type: 'filter', params: { mode: 'LP', cutoff: 0.56, res: 0.42, mix: 0.9 } },
-            { id: 'nv_bitcrush', type: 'bitcrush', params: { bits: 5, rate: 0.46, mix: 0.48 } },
-            { id: 'nv_drive2', type: 'drive', params: { gain: 0.38, tone: 0.64, mix: 0.52 } },
-            { id: 'nv_delay', type: 'delay', params: { feedback: 0.38, time: 0.24, mix: 0.26 } },
-            { id: 'nv_reverb', type: 'reverb', params: { length: 0.5, dark: 0.42, mix: 0.24 } },
-            { id: 'nv_delay2', type: 'delay', params: { feedback: 0.42, time: 0.22, mix: 0.3 } },
-            { id: 'nv_reverb2', type: 'reverb', params: { length: 0.44, dark: 0.4, mix: 0.22 } },
-            { id: 'nv_lfo', type: 'lfo', params: { rate: 2, depth: 0.34, shape: 'TRI' } },
-            { id: 'nv_lfo2', type: 'lfo', params: { rate: 2, depth: 0.28, shape: 'SQUARE' } },
-            { id: 'nv_env', type: 'envelope', params: { attack: 0.02, decay: 0.28, depth: 0.42 } },
-            { id: 'nv_env2', type: 'envelope', params: { attack: 0.02, decay: 0.26, depth: 0.38 } },
-            { id: 'nv_heart', type: 'heart', params: { rate: 1, depth: 0.3 } },
-            mixer(0, 0, [0.88, 0.72, 0.5, 0.86, 0.72, 0.64, 0.6, 0.64])
-        ];
-        const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+            [0, 4, 5, 0.8], [4, 2, 4, 0.76], [6, 2, 2, 0.78], [8, 4, 0, 0.82], [12, 2, 1, 0.76], [14, 2, 0, 0.78]
+        ]) });
+        alt(nvLead, 'C', { bars: 2, notes: twoBars(key, [
+            [0, 2, 4, 0.86], [2, 2, 4, 0.78], [4, 2, 5, 0.8], [6, 2, 4, 0.78], [8, 2, 7, 0.86],
+            [10, 2, 5, 0.8], [12, 2, 4, 0.8], [14, 2, 2, 0.78]
+        ], [
+            [0, 2, 1, 0.86], [2, 2, 2, 0.8], [4, 2, 4, 0.82], [6, 2, 5, 0.8], [8, 2, 4, 0.82],
+            [10, 2, 2, 0.78], [12, 4, 0, 0.84]
+        ]) });
+        alt(nvLead, 'D', { bars: 2, notes: twoBars(key, [
+            [0, 4, 0, 0.8], [6, 2, 2, 0.76], [8, 4, 1, 0.8], [14, 2, 0, 0.74]
+        ], [
+            [0, 4, 2, 0.78], [6, 2, 4, 0.76], [8, 4, 0, 0.8]
+        ]) });
+
+        const nvChords = roll('nv_roll_chords', midiChordBars([
+            [[0, 15, [55, 58, 62, 67], 0.76]],
+            [[0, 15, [56, 60, 63, 68], 0.76]],
+            [[0, 15, [51, 55, 58, 63], 0.76]],
+            [[0, 15, [53, 56, 60, 65], 0.76]]
+        ]), 4);
+        alt(nvChords, 'B', { bars: 4, notes: midiChordBars([
+            [[0, 15, [55, 58, 62, 67], 0.76]],
+            [[0, 15, [53, 56, 60, 65], 0.76]],
+            [[0, 15, [51, 55, 58, 63], 0.76]],
+            [[0, 15, [56, 60, 63, 68], 0.76]]
+        ]) });
+        alt(nvChords, 'C', { bars: 4, notes: midiChordBars([
+            [[0, 7, [55, 58, 62, 67], 0.78], [8, 7, [55, 58, 62, 67], 0.72]],
+            [[0, 7, [56, 60, 63, 68], 0.78], [8, 7, [56, 60, 63, 68], 0.72]],
+            [[0, 7, [51, 55, 58, 63], 0.78], [8, 7, [51, 55, 58, 63], 0.72]],
+            [[0, 7, [53, 56, 60, 65], 0.78], [8, 7, [53, 56, 60, 65], 0.72]]
+        ]) });
+
+        const nvArp = arp('nv_arp', arpNotes(key, [0, 1, 2, 4, 6]), { mode: 'Up-Down', rate: '1/16', octaves: 1, gate: 0.48 });
+        alt(nvArp, 'B', { notes: arpNotes(key, [0, 2, 4, 5, 7]) });
+        alt(nvArp, 'C', { notes: arpNotes(key, [1, 2, 4, 6, 8]) });
+
+        const nvAir = roll('nv_roll_air', line(key, [[0, 15, 0, 0.78], [16, 15, 1, 0.76]], -1), 2);
+        alt(nvAir, 'B', { bars: 2, notes: line(key, [[0, 15, 5, 0.78], [16, 15, 4, 0.76]], -1) });
+
+        const nvKick = noise('nv_kick', 'Kick', { tone: 0.34, decay: 0.26, level: 0.78 },
+            [1, 0, 0, 0, 0, 0, 0.86, 0, 1, 0, 0.55, 0, 0, 0, 0.9, 0]);
+        const nvSnare = noise('nv_snare', 'Snare', { tone: 0.52, decay: 0.2, level: 0.56 },
+            [0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0, 0, 0.95, 0, 0.5, 0.35]);
+        const nvHat = noise('nv_hat', 'Hat', { tone: 0.72, decay: 0.042, level: 0.3 },
+            [0.5, 0, 0.8, 0.3, 0.5, 0, 0.8, 0.3, 0.5, 0, 0.8, 0.3, 0.5, 0, 0.8, 0.35]);
+        const nvBass = node('nv_bass', 'bass', { mode: 'Acid', tone: 0.55, det: 0.1, glide: 0.18, cutoff: 0.5, level: 0.66 });
+        const nvPulse = node('nv_pulse', 'pulse', { width: 0.34, pitch: 0, level: 0.56 });
+        const nvSynth = node('nv_synth', 'synth', {
+            voice: 'POLY', wave: 'SAW', detune: 0.24, cutoff: 0.42, peak: 0.2, opens: 0.32,
+            pitch: 0, glide: 0, attack: 0.04, decay: 0.4, sustain: 0.5, release: 0.35, level: 0.48
+        });
+        const nvWave = wave('nv_wave', [14, 15, 13, 11, 9, 7, 5, 4, 3, 5, 7, 9, 11, 10, 8, 6], { table: 9, pitch: 12, level: 0.42 });
+        const nvWind = node('nv_wind', 'wind', { pucker: 0.38, gusts: 0.34, tone: 0.46, pitch: 0, attack: 0.18, release: 0.7, level: 0.42 });
+        const nvButter = node('nv_butter', 'butter', { fat: 0.5, mix: 0.5, level: 0.78 });
+        const nvDelay = node('nv_delay', 'delay', { feedback: 0.32, time: 0.28, mix: 0.2 });
+        const nvDelay2 = node('nv_delay2', 'delay', { feedback: 0.34, time: 0.22, mix: 0.18 });
+        const nvReverb = node('nv_reverb', 'reverb', { length: 0.72, dark: 0.46, mix: 0.28 });
+        const nvReverb2 = node('nv_reverb2', 'reverb', { length: 0.58, dark: 0.52, mix: 0.2 });
+        const nvBitcrush = node('nv_bitcrush', 'bitcrush', { bits: 9, rate: 0.55, mix: 0.22 });
+        const nvFilter = node('nv_filter', 'filter', { mode: 'BP', cutoff: 0.46, res: 0.2, mix: 0.8 });
+        const nvLfo = node('nv_lfo', 'lfo', { rate: 0.18, depth: 0.22, shape: 'SINE' });
+        const nvLfo2 = node('nv_lfo2', 'lfo', { rate: 0.6, depth: 0.16, shape: 'TRI' });
+        const nvEnv = node('nv_env', 'envelope', { attack: 0.02, decay: 0.3, depth: 0.24 });
+        const nvEnv2 = node('nv_env2', 'envelope', { attack: 0.04, decay: 0.35, depth: 0.22 });
+        const nvRand = node('nv_rand', 'random', { rate: 1.25, smooth: 0.6, depth: 0.14 });
+        const nvRand2 = node('nv_rand2', 'random', { rate: 2, smooth: 0.5, depth: 0.1 });
+
         list.push(cleanPatch({
-            name: 'Neon Verdict', bpm: 118, swing: 0.03, key,
-            nodes: packColumns([
-                [byId.nv_steps, byId.nv_roll, byId.nv_roll_k, byId.nv_roll_stab, byId.nv_arp, byId.nv_break],
-                [byId.nv_lfo, byId.nv_lfo2, byId.nv_env, byId.nv_env2, byId.nv_heart],
-                [byId.nv_kick, byId.nv_clap, byId.nv_bass, byId.nv_synth],
-                [byId.nv_synth2, byId.nv_wave, byId.nv_wind, byId.nv_kazoo],
-                [byId.nv_drive, byId.nv_drive2, byId.nv_delay, byId.nv_reverb, byId.nv_filter],
-                [byId.nv_bitcrush, byId.nv_delay2, byId.nv_reverb2, byId.mixer_master]
+            name: 'Neon Verdict', bpm: 118, swing: 0.08, key,
+            nodes: layout([
+                [nvSteps, nvArp, nvLead, nvChords, nvAir, nvLfo, nvLfo2, nvEnv, nvEnv2, nvRand, nvRand2],
+                [nvKick, nvSnare, nvHat, nvBass, nvPulse, nvSynth, nvWave, nvWind],
+                [nvButter, nvDelay, nvDelay2, nvReverb, nvReverb2, nvBitcrush, nvFilter],
+                [mixer(0, 0, [0.72, 0.68, 0.56, 0.66, 0.58, 0.6, 0.5, 0.42], 0.83)]
             ]),
             wires: [
-                { from: 'nv_kick', to: 'mixer_master', port: 'ch1' },
-                { from: 'nv_clap', to: 'mixer_master', port: 'ch2' },
-                { from: 'nv_break', to: 'mixer_master', port: 'ch3' },
-                { from: 'nv_steps', to: 'nv_bass', port: 'in' }, { from: 'nv_bass', to: 'nv_drive', port: 'in' }, { from: 'nv_drive', to: 'mixer_master', port: 'ch4' },
-                { from: 'nv_roll', to: 'nv_synth', port: 'in' }, { from: 'nv_synth', to: 'nv_drive2', port: 'in' }, { from: 'nv_drive2', to: 'nv_delay', port: 'in' }, { from: 'nv_delay', to: 'mixer_master', port: 'ch5' },
-                { from: 'nv_roll_stab', to: 'nv_synth2', port: 'in' }, { from: 'nv_synth2', to: 'nv_reverb', port: 'in' }, { from: 'nv_reverb', to: 'mixer_master', port: 'ch6' },
-                { from: 'nv_arp', to: 'nv_wave', port: 'in' }, { from: 'nv_wave', to: 'nv_filter', port: 'in' }, { from: 'nv_filter', to: 'nv_bitcrush', port: 'in' }, { from: 'nv_bitcrush', to: 'mixer_master', port: 'ch7' },
-                { from: 'nv_roll_k', to: 'nv_wind', port: 'in' }, { from: 'nv_wind', to: 'nv_kazoo', port: 'in' }, { from: 'nv_kazoo', to: 'nv_delay2', port: 'in' }, { from: 'nv_delay2', to: 'nv_reverb2', port: 'in' }, { from: 'nv_reverb2', to: 'mixer_master', port: 'ch8' },
-                { from: 'nv_lfo', to: 'nv_bass', port: 'p:cutoff' },
-                { from: 'nv_lfo2', to: 'nv_drive', port: 'p:gain' },
-                { from: 'nv_env', to: 'nv_filter', port: 'p:cutoff' },
-                { from: 'nv_env2', to: 'nv_synth2', port: 'p:cutoff' },
-                { from: 'nv_heart', to: 'nv_reverb', port: 'p:mix' }
+                M('nv_kick', 1), M('nv_snare', 2), M('nv_hat', 3),
+                W('nv_steps_bass', 'nv_bass'), W('nv_bass', 'nv_butter'), M('nv_butter', 4),
+                W('nv_roll_lead', 'nv_pulse'), W('nv_pulse', 'nv_delay'), W('nv_delay', 'nv_reverb2'), M('nv_reverb2', 5),
+                W('nv_roll_chords', 'nv_synth'), W('nv_synth', 'nv_reverb'), M('nv_reverb', 6),
+                W('nv_arp', 'nv_wave'), W('nv_wave', 'nv_bitcrush'), W('nv_bitcrush', 'nv_delay2'), M('nv_delay2', 7),
+                W('nv_roll_air', 'nv_wind'), W('nv_wind', 'nv_filter'), M('nv_filter', 8),
+                MOD('nv_lfo', 'nv_synth', 'cutoff'),
+                MOD('nv_lfo2', 'nv_pulse', 'width'),
+                MOD('nv_env', 'nv_bass', 'cutoff'),
+                MOD('nv_env2', 'nv_butter', 'fat'),
+                MOD('nv_rand', 'nv_filter', 'cutoff'),
+                MOD('nv_rand2', 'nv_delay2', 'feedback')
             ],
             sections: [
-                { name: 'Intro', bars: 4, off: ['nv_kick', 'nv_clap', 'nv_break', 'nv_bass', 'nv_wind', 'nv_kazoo'], pat: 'A', fill: false, sweep: 'fade-in' },
-                { name: 'Charge', bars: 6, off: [], pat: 'B', fill: false, sweep: 'none' },
-                { name: 'Drop', bars: 8, off: [], pat: 'A', fill: true, sweep: 'none' },
-                { name: 'Break', bars: 4, off: ['nv_kick', 'nv_clap', 'nv_bass'], pat: 'C', fill: false, sweep: 'lp-in' },
-                { name: 'Verdict', bars: 6, off: [], pat: 'D', fill: true, sweep: 'none' },
-                { name: 'Outro', bars: 2, off: ['nv_kick', 'nv_clap', 'nv_break', 'nv_bass', 'nv_wind', 'nv_kazoo'], pat: 'C', fill: false, sweep: 'fade-out' }
+                { name: 'Sign', bars: 4, off: ['nv_kick', 'nv_snare', 'nv_hat', 'nv_bass', 'nv_pulse'], pat: 'A', fill: false, sweep: 'fade-in' },
+                { name: 'Verdict', bars: 6, off: [], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Trial', bars: 4, off: ['nv_kick', 'nv_snare', 'nv_bass', 'nv_pulse'], pat: 'B', fill: false, sweep: 'lp-out' },
+                { name: 'Chase', bars: 6, off: [], pat: 'C', fill: true, sweep: 'none' },
+                { name: 'Break', bars: 4, off: ['nv_kick', 'nv_snare', 'nv_bass', 'nv_pulse', 'nv_wave'], pat: 'B', fill: false, sweep: 'lp-in' },
+                { name: 'Close', bars: 4, off: ['nv_kick', 'nv_snare', 'nv_hat', 'nv_bass'], pat: 'D', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));
@@ -1022,121 +1207,110 @@ export const PRESETS = (() => {
 
     // 13 ----------------------------------------------------------- Coastline Heat
     {
-        // A dorian — Vice City freestyle / synth-funk: acid bass, pulsing square comp, bright pulse lead, sparkle arp and a harmonica hook.
-        const key = { root: 9, scale: 'dorian' };
-        const bassRow = steps('cl_steps', 0, 0, key, stepHits(key, [
-            [0, 0, 0.95, 0], [1, 0, 0.72, 0], [2, 0, 0.84, 1], [4, 0, 0.9, 0], [5, 0, 0.74, 0], [6, 4, 0.84, 0], [7, 2, 0.8, 0],
-            [8, 0, 0.95, 0], [9, 0, 0.72, 0], [10, 0, 0.86, 1], [11, 1, 0.8, 0], [12, 4, 0.86, 0], [14, 2, 0.82, 0], [15, 3, 0.78, 0]
-        ], -1));
-        bassRow.alt = {
-            B: { steps: stepHits(key, [[0, 0, 0.95, 0], [2, 0, 0.84, 1], [3, 4, 0.8, 0], [5, 0, 0.82, 0], [6, 2, 0.8, 0], [8, 0, 0.95, 0], [9, 0, 0.72, 0], [10, 5, 0.84, 1], [11, 4, 0.8, 0], [12, 2, 0.84, 0], [13, 1, 0.78, 0], [14, 4, 0.84, 0], [15, 0, 0.8, 0]], -1) },
-            C: { steps: stepHits(key, [[0, 0, 0.92, 0], [3, 0, 0.8, 0], [6, 4, 0.8, 0], [8, 0, 0.9, 0], [11, 2, 0.8, 0], [14, 0, 0.78, 0]], -1) },
-            D: { steps: stepHits(key, [[0, 0, 0.97, 0], [1, 0, 0.74, 0], [2, 0, 0.86, 1], [3, 4, 0.82, 0], [4, 0, 0.88, 0], [5, 0, 0.74, 0], [6, 4, 0.84, 0], [7, 2, 0.82, 0], [8, 0, 0.97, 0], [9, 0, 0.74, 0], [10, 0, 0.88, 1], [11, 5, 0.82, 0], [12, 4, 0.86, 0], [13, 2, 0.8, 0], [14, 4, 0.84, 0], [15, 3, 0.82, 0]], -1) }
-        };
-        const lead = roll('cl_roll', 0, 0, key, twoBars(key, [
-            [0, 2, 7, 0.88], [2, 1, 6, 0.8], [3, 1, 4, 0.8], [4, 2, 6, 0.86], [6, 1, 4, 0.8], [7, 1, 2, 0.8], [8, 2, 4, 0.86], [10, 2, 2, 0.82], [12, 1, 1, 0.8], [13, 1, 2, 0.8], [14, 2, 4, 0.84]
+        // A dorian, 120 — breezy coastal house: four-on-the-floor kick, claps,
+        // offbeat hats and shaker metal, funky square bass through filter and
+        // drive, offbeat chord stabs, a kazoo hook riding wind, bright wave arp.
+        const key = k13;
+        const clSteps = steps('cl_steps_bass', stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.72, 0], [3, 0, 0.8, 1], [4, 0, 0.84, 0], [6, 4, 0.82, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.74, 0], [11, 2, 0.8, 1], [12, 0, 0.86, 0], [14, 6, 0.82, 0], [15, 4, 0.78, 0]
+        ], -1), { gate: 0.66, accent: 0.55 });
+        alt(clSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.76, 0], [4, 4, 0.84, 1], [6, 0, 0.76, 0], [8, 0, 0.92, 0],
+            [10, 2, 0.8, 0], [11, 0, 0.78, 1], [12, 6, 0.84, 0], [14, 4, 0.82, 0], [15, 0, 0.78, 0]
+        ], -1) });
+        alt(clSteps, 'C', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [3, 0, 0.8, 1], [4, 0, 0.84, 0], [6, 4, 0.82, 0], [8, 0, 0.92, 0],
+            [10, 2, 0.8, 0], [12, 0, 0.86, 0], [14, 6, 0.84, 0]
+        ], -1) });
+        alt(clSteps, 'D', { steps: stepHits(key, [
+            [0, 0, 0.9, 0], [4, 4, 0.8, 0], [6, 2, 0.76, 0], [8, 0, 0.88, 0], [12, 6, 0.82, 1], [14, 4, 0.78, 0]
+        ], -1) });
+
+        const clChord = node('cl_chord', 'chord', { degree: 0, rhythm: 'OFFBEAT', gate: 0.5, level: 0.68 });
+
+        const clLead = roll('cl_roll_lead', twoBars(key, [
+            [0, 2, 4, 0.82], [2, 2, 3, 0.78], [4, 3, 2, 0.8], [8, 2, 4, 0.84], [10, 1, 5, 0.8],
+            [11, 1, 4, 0.78], [12, 4, 3, 0.82]
         ], [
-            [0, 2, 7, 0.9], [2, 1, 8, 0.82], [3, 1, 7, 0.82], [4, 2, 6, 0.86], [6, 2, 4, 0.84], [8, 1, 6, 0.84], [9, 1, 7, 0.82], [10, 2, 8, 0.88], [12, 2, 6, 0.84], [14, 2, 4, 0.82]
+            [0, 2, 1, 0.8], [2, 2, 2, 0.78], [4, 2, 3, 0.82], [6, 2, 4, 0.82], [8, 2, 6, 0.86],
+            [10, 2, 5, 0.8], [12, 4, 0, 0.84]
         ]), 2);
-        lead.alt = {
-            B: { bars: 2, notes: twoBars(key, [
-                [0, 2, 4, 0.88], [2, 1, 5, 0.82], [3, 1, 6, 0.84], [4, 2, 7, 0.88], [6, 1, 6, 0.82], [7, 1, 5, 0.82], [8, 2, 4, 0.86], [10, 2, 6, 0.84], [12, 1, 7, 0.86], [13, 1, 6, 0.84], [14, 2, 5, 0.84]
-            ], [
-                [0, 2, 4, 0.88], [2, 1, 6, 0.82], [3, 1, 7, 0.84], [4, 2, 8, 0.9], [6, 2, 7, 0.84], [8, 1, 6, 0.84], [9, 1, 5, 0.82], [10, 2, 4, 0.86], [12, 2, 2, 0.84], [14, 2, 0, 0.84]
-            ]) },
-            C: { bars: 1, notes: line(key, [[0, 4, 7, 0.84], [4, 2, 6, 0.8], [6, 2, 4, 0.82], [8, 4, 2, 0.82], [12, 2, 1, 0.8], [14, 2, 2, 0.82]]) },
-            D: { bars: 2, notes: twoBars(key, [
-                [0, 1, 4, 0.88], [1, 1, 6, 0.82], [2, 1, 7, 0.88], [3, 2, 8, 0.9], [5, 1, 7, 0.82], [6, 1, 6, 0.82], [7, 1, 4, 0.84], [8, 2, 6, 0.86], [10, 1, 7, 0.84], [11, 1, 8, 0.86], [12, 2, 7, 0.88], [14, 2, 4, 0.86]
-            ], [
-                [0, 1, 7, 0.88], [1, 1, 8, 0.84], [2, 2, 7, 0.9], [4, 1, 6, 0.84], [5, 1, 7, 0.82], [6, 2, 8, 0.84], [8, 2, 7, 0.88], [10, 2, 4, 0.84], [12, 2, 6, 0.86], [14, 2, 7, 0.88]
-            ]) }
-        };
-        const reed = roll('cl_roll2', 0, 0, key, twoBars(key, [
-            [0, 3, 4, 0.86], [3, 1, 5, 0.8], [4, 2, 4, 0.84], [6, 2, 2, 0.82], [8, 3, 4, 0.86], [11, 1, 5, 0.8], [12, 2, 6, 0.86], [14, 2, 4, 0.84]
+        alt(clLead, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 3, 0, 0.8], [4, 2, 2, 0.78], [6, 2, 4, 0.8], [8, 3, 5, 0.84], [12, 2, 4, 0.8], [14, 2, 2, 0.78]
         ], [
-            [0, 3, 7, 0.88], [3, 1, 6, 0.8], [4, 2, 5, 0.84], [6, 2, 4, 0.84], [8, 2, 2, 0.82], [10, 1, 1, 0.8], [11, 1, 2, 0.82], [12, 2, 4, 0.86], [14, 2, 0, 0.86]
-        ]), 2);
-        reed.alt = {
-            B: { bars: 2, notes: twoBars(key, [
-                [0, 2, 7, 0.86], [2, 1, 6, 0.8], [3, 1, 5, 0.8], [4, 2, 4, 0.84], [6, 2, 5, 0.82], [8, 2, 6, 0.86], [10, 1, 7, 0.84], [11, 1, 6, 0.8], [12, 2, 5, 0.84], [14, 2, 4, 0.82]
-            ], [
-                [0, 2, 5, 0.86], [2, 1, 4, 0.8], [3, 1, 3, 0.8], [4, 2, 2, 0.82], [6, 2, 3, 0.82], [8, 2, 4, 0.86], [10, 1, 5, 0.84], [11, 1, 6, 0.86], [12, 2, 7, 0.88], [14, 2, 4, 0.84]
-            ]) },
-            C: { bars: 1, notes: line(key, [[0, 4, 4, 0.84], [4, 2, 5, 0.8], [6, 2, 6, 0.82], [8, 4, 4, 0.82], [12, 2, 2, 0.8], [14, 2, 0, 0.8]]) },
-            D: { bars: 2, notes: twoBars(key, [
-                [0, 1, 4, 0.88], [1, 1, 5, 0.8], [2, 1, 4, 0.82], [3, 1, 2, 0.8], [4, 2, 4, 0.86], [6, 1, 5, 0.82], [7, 1, 6, 0.86], [8, 2, 7, 0.88], [10, 1, 6, 0.82], [11, 1, 5, 0.82], [12, 2, 4, 0.86], [14, 2, 2, 0.84]
-            ], [
-                [0, 1, 2, 0.84], [1, 1, 3, 0.8], [2, 2, 4, 0.86], [4, 1, 5, 0.84], [5, 1, 6, 0.86], [6, 2, 7, 0.88], [8, 2, 6, 0.84], [10, 1, 5, 0.8], [11, 1, 4, 0.8], [12, 2, 2, 0.84], [14, 2, 4, 0.86]
-            ]) }
-        };
-        const arp = { id: 'cl_arp', type: 'arp', x: 0, y: 0, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.52 }, data: { notes: arpNotes(key, [0, 2, 4, 6, 7]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [1, 3, 5, 7]) },
-            C: { notes: arpNotes(key, [3, 5, 0, 2]) },
-            D: { notes: arpNotes(key, [4, 6, 1, 3]) }
-        };
-        const comp = { id: 'cl_keys', type: 'keys', x: 0, y: 0, params: { root: 0, voice: 'TRIAD', gate: 0.55, level: 0.66 } };
-        const nodes = [
-            bassRow, lead, reed, arp, comp,
-            { id: 'cl_bass', type: 'bass', params: { mode: 'Acid', tone: 0.62, det: 0.08, glide: 0.16, cutoff: 0.6, level: 0.86 } },
-            { id: 'cl_synth', type: 'synth', params: { voice: 'POLY', wave: 'SQUARE', detune: 0.18, cutoff: 0.5, peak: 0.3, opens: 0.5, pitch: 0, glide: 0, attack: 0.008, decay: 0.26, sustain: 0.22, release: 0.2, level: 0.64 } },
-            { id: 'cl_pulse', type: 'pulse', params: { width: 0.42, pitch: 0, level: 0.72 } },
-            { id: 'cl_wave', type: 'wave', params: { table: 10, pitch: 12, level: 0.56 } },
-            { id: 'cl_wind', type: 'wind', params: { pucker: 0.42, gusts: 0.48, tone: 0.6, pitch: 0, attack: 0.06, release: 0.3, level: 0.56 } },
-            { id: 'cl_harmonica', type: 'harmonica', params: { cup: 0.56, reed: 0.52, level: 0.68 } },
-            { id: 'cl_kick', type: 'noise', params: { mode: 'Kick', tone: 0.34, decay: 0.32, level: 0.86 } },
-            { id: 'cl_clap', type: 'noise', params: { mode: 'Clap', tone: 0.56, decay: 0.24, level: 0.7 } },
-            { id: 'cl_hat', type: 'noise', params: { mode: 'Hat', tone: 0.72, decay: 0.065, level: 0.44 } },
-            { id: 'cl_drive', type: 'drive', params: { gain: 0.36, tone: 0.6, mix: 0.52 } },
-            { id: 'cl_delay', type: 'delay', params: { feedback: 0.42, time: 0.3, mix: 0.3 } },
-            { id: 'cl_reverb', type: 'reverb', params: { length: 0.5, dark: 0.42, mix: 0.24 } },
-            { id: 'cl_filter', type: 'filter', params: { mode: 'LP', cutoff: 0.56, res: 0.3, mix: 0.88 } },
-            { id: 'cl_filter2', type: 'filter', params: { mode: 'BP', cutoff: 0.54, res: 0.34, mix: 0.8 } },
-            { id: 'cl_delay2', type: 'delay', params: { feedback: 0.38, time: 0.22, mix: 0.26 } },
-            { id: 'cl_drive2', type: 'drive', params: { gain: 0.3, tone: 0.62, mix: 0.42 } },
-            { id: 'cl_reverb2', type: 'reverb', params: { length: 0.46, dark: 0.4, mix: 0.26 } },
-            { id: 'cl_reverb3', type: 'reverb', params: { length: 0.4, dark: 0.38, mix: 0.22 } },
-            { id: 'cl_lfo', type: 'lfo', params: { rate: 2, depth: 0.3, shape: 'TRI' } },
-            { id: 'cl_env', type: 'envelope', params: { attack: 0.03, decay: 0.3, depth: 0.36 } },
-            { id: 'cl_env2', type: 'envelope', params: { attack: 0.02, decay: 0.26, depth: 0.34 } },
-            { id: 'cl_lfo2', type: 'lfo', params: { rate: 0.35, depth: 0.28, shape: 'SINE' } },
-            { id: 'cl_heart', type: 'heart', params: { rate: 1, depth: 0.3 } },
-            mixer(0, 0, [0.86, 0.76, 0.62, 0.6, 0.66, 0.86, 0.7, 0.44])
-        ];
-        const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+            [0, 3, 3, 0.82], [4, 2, 2, 0.78], [6, 2, 1, 0.78], [8, 4, 0, 0.82], [12, 2, 2, 0.78], [14, 2, 4, 0.8]
+        ]) });
+        alt(clLead, 'C', { bars: 2, notes: twoBars(key, [
+            [0, 6, 4, 0.8], [8, 3, 2, 0.78], [12, 4, 3, 0.8]
+        ], [
+            [0, 6, 1, 0.78], [8, 3, 0, 0.8], [12, 4, 4, 0.78]
+        ]) });
+
+        const clArp = arp('cl_arp', arpNotes(key, [0, 2, 4, 6, 7], -1), { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.42 });
+        alt(clArp, 'B', { notes: arpNotes(key, [0, 2, 4, 6, 9], -1) });
+        alt(clArp, 'C', { notes: arpNotes(key, [0, 3, 4, 7, 9], -1) });
+
+        const clKick = noise('cl_kick', 'Kick', { tone: 0.36, decay: 0.26, level: 0.8 },
+            [1, 0, 0, 0, 0.88, 0, 0, 0, 1, 0, 0, 0, 0.88, 0, 0, 0.55]);
+        const clClap = noise('cl_clap', 'Clap', { tone: 0.58, decay: 0.24, level: 0.54 },
+            [0, 0, 0, 0, 0.95, 0, 0, 0, 0, 0, 0, 0, 0.95, 0, 0, 0]);
+        const clHat = noise('cl_hat', 'Hat', { tone: 0.72, decay: 0.05, level: 0.34 },
+            [0, 0, 0.95, 0, 0, 0, 0.8, 0, 0, 0, 0.95, 0, 0, 0, 0.8, 0.35]);
+        const clMetal = noise('cl_metal', 'Metal', { tone: 0.58, decay: 0.06, level: 0.34 },
+            [0.45, 0.2, 0.6, 0.2, 0.45, 0.2, 0.6, 0.25, 0.45, 0.2, 0.6, 0.2, 0.45, 0.2, 0.6, 0.3]);
+        const clBass = node('cl_bass', 'bass', { mode: 'Square', tone: 0.42, det: 0.08, glide: 0.12, cutoff: 0.46, level: 0.7 });
+        const clSynth = node('cl_synth', 'synth', {
+            voice: 'POLY', wave: 'SQUARE', detune: 0.12, cutoff: 0.5, peak: 0.22, opens: 0.36,
+            pitch: 0, glide: 0, attack: 0.008, decay: 0.18, sustain: 0.2, release: 0.14, level: 0.48
+        });
+        const clWind = node('cl_wind', 'wind', { pucker: 0.42, gusts: 0.38, tone: 0.55, pitch: 0, attack: 0.05, release: 0.3, level: 0.42 });
+        const clKazoo = node('cl_kazoo', 'kazoo', { buzz: 0.52, tone: 0.56, level: 0.54 });
+        const clWave = wave('cl_wave', [9, 12, 14, 15, 13, 10, 8, 6, 5, 6, 8, 10, 12, 11, 9, 7], { table: 7, pitch: 12, level: 0.42 });
+        const clFilter = node('cl_filter', 'filter', { mode: 'LP', cutoff: 0.52, res: 0.24, mix: 0.88 });
+        const clDrive = node('cl_drive', 'drive', { gain: 0.28, tone: 0.56, mix: 0.42 });
+        const clReverb = node('cl_reverb', 'reverb', { length: 0.55, dark: 0.44, mix: 0.24 });
+        const clDelay = node('cl_delay', 'delay', { feedback: 0.32, time: 0.26, mix: 0.22 });
+        const clReverb2 = node('cl_reverb2', 'reverb', { length: 0.48, dark: 0.5, mix: 0.2 });
+        const clBitcrush = node('cl_bitcrush', 'bitcrush', { bits: 9, rate: 0.58, mix: 0.22 });
+        const clDelay2 = node('cl_delay2', 'delay', { feedback: 0.3, time: 0.22, mix: 0.18 });
+        const clFilter2 = node('cl_filter2', 'filter', { mode: 'HP', cutoff: 0.32, res: 0.14, mix: 0.8 });
+        const clEnv = node('cl_env', 'envelope', { attack: 0.015, decay: 0.24, depth: 0.22 });
+        const clEnv2 = node('cl_env2', 'envelope', { attack: 0.02, decay: 0.2, depth: 0.2 });
+        const clLfo = node('cl_lfo', 'lfo', { rate: 0.5, depth: 0.16, shape: 'SINE' });
+        const clLfo2 = node('cl_lfo2', 'lfo', { rate: 0.25, depth: 0.18, shape: 'TRI' });
+        const clRand = node('cl_rand', 'random', { rate: 1.5, smooth: 0.5, depth: 0.12 });
+        const clRand2 = node('cl_rand2', 'random', { rate: 0.75, smooth: 0.6, depth: 0.1 });
+
         list.push(cleanPatch({
-            name: 'Coastline Heat', bpm: 120, swing: 0.12, key,
-            nodes: packColumns([
-                [byId.cl_steps, byId.cl_roll, byId.cl_roll2, byId.cl_arp, byId.cl_keys],
-                [byId.cl_lfo, byId.cl_lfo2, byId.cl_env, byId.cl_env2, byId.cl_heart],
-                [byId.cl_kick, byId.cl_clap, byId.cl_hat, byId.cl_bass],
-                [byId.cl_synth, byId.cl_pulse, byId.cl_wave, byId.cl_wind],
-                [byId.cl_harmonica, byId.cl_drive, byId.cl_delay, byId.cl_reverb, byId.cl_filter],
-                [byId.cl_filter2, byId.cl_delay2, byId.cl_drive2, byId.cl_reverb2, byId.cl_reverb3],
-                [byId.mixer_master]
+            name: 'Coastline Heat', bpm: 120, swing: 0.1, key,
+            nodes: layout([
+                [clSteps, clChord, clArp, clLead, clEnv, clEnv2, clLfo, clLfo2, clRand, clRand2],
+                [clKick, clClap, clHat, clMetal, clBass, clSynth, clWind, clKazoo, clWave],
+                [clFilter, clDrive, clReverb, clDelay, clReverb2, clBitcrush, clDelay2, clFilter2],
+                [mixer(0, 0, [0.72, 0.62, 0.56, 0.68, 0.52, 0.55, 0.42, 0.48], 0.8)]
             ]),
             wires: [
-                { from: 'cl_steps', to: 'cl_bass', port: 'in' }, { from: 'cl_bass', to: 'cl_drive', port: 'in' }, { from: 'cl_drive', to: 'mixer_master', port: 'ch1' },
-                { from: 'cl_roll', to: 'cl_pulse', port: 'in' }, { from: 'cl_pulse', to: 'cl_delay', port: 'in' }, { from: 'cl_delay', to: 'cl_reverb', port: 'in' }, { from: 'cl_reverb', to: 'mixer_master', port: 'ch2' },
-                { from: 'cl_keys', to: 'cl_synth', port: 'in' }, { from: 'cl_synth', to: 'cl_filter', port: 'in' }, { from: 'cl_filter', to: 'mixer_master', port: 'ch3' },
-                { from: 'cl_arp', to: 'cl_wave', port: 'in' }, { from: 'cl_wave', to: 'cl_filter2', port: 'in' }, { from: 'cl_filter2', to: 'cl_delay2', port: 'in' }, { from: 'cl_delay2', to: 'mixer_master', port: 'ch4' },
-                { from: 'cl_roll2', to: 'cl_wind', port: 'in' }, { from: 'cl_wind', to: 'cl_harmonica', port: 'in' }, { from: 'cl_harmonica', to: 'cl_drive2', port: 'in' }, { from: 'cl_drive2', to: 'cl_reverb2', port: 'in' }, { from: 'cl_reverb2', to: 'mixer_master', port: 'ch5' },
-                { from: 'cl_kick', to: 'mixer_master', port: 'ch6' },
-                { from: 'cl_clap', to: 'cl_reverb3', port: 'in' }, { from: 'cl_reverb3', to: 'mixer_master', port: 'ch7' },
-                { from: 'cl_hat', to: 'mixer_master', port: 'ch8' },
-                { from: 'cl_lfo', to: 'cl_filter', port: 'p:cutoff' },
-                { from: 'cl_env', to: 'cl_bass', port: 'p:cutoff' },
-                { from: 'cl_env2', to: 'cl_pulse', port: 'p:width' },
-                { from: 'cl_lfo2', to: 'cl_wave', port: 'p:table' },
-                { from: 'cl_heart', to: 'cl_filter2', port: 'p:cutoff' }
+                M('cl_kick', 1), M('cl_clap', 2), M('cl_hat', 3),
+                W('cl_steps_bass', 'cl_bass'), W('cl_bass', 'cl_filter'), W('cl_filter', 'cl_drive'), M('cl_drive', 4),
+                W('cl_chord', 'cl_synth'), W('cl_synth', 'cl_reverb'), M('cl_reverb', 5),
+                W('cl_roll_lead', 'cl_wind'), W('cl_wind', 'cl_kazoo'), W('cl_kazoo', 'cl_delay'), W('cl_delay', 'cl_reverb2'), M('cl_reverb2', 6),
+                W('cl_arp', 'cl_wave'), W('cl_wave', 'cl_bitcrush'), W('cl_bitcrush', 'cl_delay2'), M('cl_delay2', 7),
+                W('cl_metal', 'cl_filter2'), M('cl_filter2', 8),
+                MOD('cl_env', 'cl_filter', 'cutoff'),
+                MOD('cl_env2', 'cl_drive', 'gain'),
+                MOD('cl_lfo', 'cl_synth', 'cutoff'),
+                MOD('cl_lfo2', 'cl_filter2', 'cutoff'),
+                MOD('cl_rand', 'cl_delay2', 'feedback'),
+                MOD('cl_rand2', 'cl_reverb', 'mix')
             ],
             sections: [
-                { name: 'Intro', bars: 4, off: ['cl_bass', 'cl_kick', 'cl_clap', 'cl_hat', 'cl_wind', 'cl_harmonica'], pat: 'A', fill: false, sweep: 'fade-in' },
-                { name: 'Groove', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Hook', bars: 4, off: [], pat: 'B', fill: false, sweep: 'lp-out' },
-                { name: 'Break', bars: 4, off: ['cl_kick', 'cl_clap', 'cl_hat', 'cl_bass'], pat: 'C', fill: false, sweep: 'lp-in' },
-                { name: 'Heat', bars: 6, off: [], pat: 'D', fill: true, sweep: 'none' },
-                { name: 'Outro', bars: 4, off: ['cl_kick', 'cl_clap', 'cl_hat', 'cl_bass', 'cl_wind', 'cl_harmonica'], pat: 'C', fill: false, sweep: 'fade-out' }
+                { name: 'Sunrise', bars: 4, off: ['cl_bass', 'cl_synth', 'cl_wind', 'cl_kazoo'], pat: 'A', fill: false, sweep: 'lp-in' },
+                { name: 'Seafront', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Riptide', bars: 4, off: ['cl_kick', 'cl_clap', 'cl_hat', 'cl_wave'], pat: 'B', fill: false, sweep: 'lp-out' },
+                { name: 'Heat', bars: 6, off: [], pat: 'C', fill: true, sweep: 'none' },
+                { name: 'Mirage', bars: 4, off: ['cl_kick', 'cl_clap', 'cl_metal', 'cl_bass', 'cl_wave'], pat: 'C', fill: false, sweep: 'none' },
+                { name: 'Sundown', bars: 4, off: ['cl_kick', 'cl_clap', 'cl_hat', 'cl_metal', 'cl_bass', 'cl_wave'], pat: 'B', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));
@@ -1144,118 +1318,127 @@ export const PRESETS = (() => {
 
     // 14 ----------------------------------------------------------- Velvet Sirens
     {
-        // G# minor — dark disco night drive: Reese bass, lush poly lead, choir pad, crushed wave arp and a wind siren.
-        const key = { root: 8, scale: 'minor' };
-        const bassRow = steps('vs_steps', 0, 0, key, stepHits(key, [
-            [0, 0, 0.95, 0], [1, 0, 0.74, 0], [2, 0, 0.86, 1], [3, 0, 0.78, 0], [4, 0, 0.9, 0], [6, 4, 0.84, 0], [7, 0, 0.78, 0],
-            [8, 0, 0.95, 0], [9, 0, 0.74, 0], [10, 0, 0.86, 1], [11, 0, 0.78, 0], [12, 2, 0.84, 0], [14, 4, 0.86, 0], [15, 0, 0.8, 0]
-        ], -1));
-        bassRow.alt = {
-            B: { steps: stepHits(key, [[0, 0, 0.95, 0], [2, 0, 0.84, 1], [3, 2, 0.8, 0], [4, 0, 0.86, 0], [6, 5, 0.82, 0], [8, 0, 0.95, 0], [10, 0, 0.84, 1], [11, 4, 0.8, 0], [12, 0, 0.85, 0], [14, 3, 0.82, 0], [15, 2, 0.78, 0]], -1) },
-            C: { steps: stepHits(key, [[0, 0, 0.92, 0], [4, 0, 0.8, 0], [7, 4, 0.78, 0], [8, 0, 0.9, 0], [12, 2, 0.8, 0], [14, 0, 0.78, 0]], -1) },
-            D: { steps: stepHits(key, [[0, 0, 0.97, 0], [1, 0, 0.74, 0], [2, 0, 0.86, 1], [3, 4, 0.8, 0], [4, 0, 0.88, 0], [5, 0, 0.74, 0], [6, 4, 0.84, 0], [7, 5, 0.82, 0], [8, 0, 0.97, 0], [9, 0, 0.74, 0], [10, 0, 0.88, 1], [11, 3, 0.82, 0], [12, 4, 0.86, 0], [13, 2, 0.8, 0], [14, 5, 0.84, 0], [15, 0, 0.82, 0]], -1) }
-        };
-        const lead = roll('vs_roll', 0, 0, key, twoBars(key, [
-            [0, 2, 7, 0.88], [2, 2, 6, 0.82], [4, 1, 5, 0.82], [5, 1, 4, 0.82], [6, 2, 5, 0.86], [8, 1, 6, 0.84], [9, 1, 5, 0.82], [10, 2, 4, 0.86], [12, 2, 2, 0.82], [14, 2, 4, 0.84]
+        // G# minor, 96 — late-night trip-hop: lazy swung boom-bap drums, deep
+        // sub bass, a choir pad breathing soft chords, a flute song carried on
+        // wind, electric-piano keys and vinyl crackle.
+        const key = k14;
+        const vsBassRoll = roll('vs_roll_bass', twoBars(key, [
+            [0, 3, 0, 0.92], [3, 1, 0, 0.72], [6, 2, 4, 0.8], [8, 3, 0, 0.88], [11, 2, 5, 0.78],
+            [13, 1, 6, 0.76], [14, 2, 4, 0.78]
         ], [
-            [0, 2, 7, 0.88], [2, 1, 8, 0.82], [3, 1, 7, 0.82], [4, 2, 6, 0.86], [6, 2, 5, 0.84], [8, 1, 4, 0.84], [9, 1, 5, 0.82], [10, 2, 6, 0.88], [12, 2, 7, 0.86], [14, 2, 4, 0.84]
-        ]), 2);
-        lead.alt = {
-            B: { bars: 2, notes: twoBars(key, [
-                [0, 2, 4, 0.86], [2, 1, 5, 0.8], [3, 1, 6, 0.82], [4, 2, 7, 0.88], [6, 2, 6, 0.82], [8, 1, 5, 0.82], [9, 1, 4, 0.82], [10, 2, 5, 0.86], [12, 2, 4, 0.84], [14, 2, 2, 0.82]
-            ], [
-                [0, 2, 4, 0.86], [2, 1, 6, 0.82], [3, 1, 7, 0.84], [4, 2, 8, 0.9], [6, 2, 7, 0.84], [8, 1, 6, 0.84], [9, 1, 5, 0.82], [10, 2, 4, 0.86], [12, 2, 2, 0.84], [14, 2, 0, 0.84]
-            ]) },
-            C: { bars: 1, notes: line(key, [[0, 4, 7, 0.84], [4, 2, 6, 0.8], [6, 2, 4, 0.82], [8, 4, 2, 0.82], [12, 2, 1, 0.8], [14, 2, 2, 0.82]]) },
-            D: { bars: 2, notes: twoBars(key, [
-                [0, 1, 4, 0.88], [1, 1, 6, 0.82], [2, 1, 7, 0.88], [3, 2, 8, 0.9], [5, 1, 7, 0.82], [6, 1, 6, 0.82], [7, 1, 4, 0.84], [8, 2, 6, 0.86], [10, 1, 7, 0.84], [11, 1, 8, 0.86], [12, 2, 7, 0.88], [14, 2, 4, 0.86]
-            ], [
-                [0, 1, 7, 0.88], [1, 1, 8, 0.84], [2, 2, 7, 0.9], [4, 1, 6, 0.84], [5, 1, 7, 0.82], [6, 2, 8, 0.84], [8, 2, 7, 0.88], [10, 2, 4, 0.84], [12, 2, 6, 0.86], [14, 2, 7, 0.88]
-            ]) }
-        };
-        const siren = roll('vs_roll2', 0, 0, key, twoBars(key, [
-            [0, 6, 4, 0.84], [6, 2, 5, 0.8], [8, 6, 6, 0.86], [14, 2, 7, 0.82]
+            [0, 3, 0, 0.92], [3, 1, 0, 0.72], [6, 2, 4, 0.8], [8, 2, 0, 0.86], [10, 1, 3, 0.76],
+            [11, 1, 4, 0.78], [12, 2, 5, 0.76], [14, 3, 4, 0.8]
+        ], -2), 2);
+        alt(vsBassRoll, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 2, 0, 0.9], [2, 2, 4, 0.78], [4, 2, 0, 0.82], [6, 2, 5, 0.78], [8, 3, 0, 0.88],
+            [11, 1, 3, 0.76], [12, 2, 4, 0.8], [14, 2, 0, 0.78]
         ], [
-            [0, 6, 8, 0.88], [6, 2, 7, 0.82], [8, 4, 6, 0.84], [12, 4, 4, 0.84]
-        ]), 2);
-        siren.alt = {
-            B: { bars: 2, notes: twoBars(key, [
-                [0, 4, 7, 0.86], [4, 2, 6, 0.8], [6, 4, 5, 0.84], [10, 2, 4, 0.8], [12, 4, 6, 0.86]
-            ], [
-                [0, 4, 8, 0.88], [4, 2, 7, 0.82], [6, 4, 6, 0.84], [10, 2, 5, 0.8], [12, 4, 4, 0.86]
-            ]) },
-            C: { bars: 1, notes: line(key, [[0, 8, 7, 0.84], [8, 8, 4, 0.82]]) },
-            D: { bars: 2, notes: twoBars(key, [
-                [0, 2, 7, 0.86], [2, 2, 8, 0.82], [4, 2, 7, 0.82], [6, 2, 6, 0.84], [8, 4, 7, 0.88], [12, 2, 8, 0.84], [14, 2, 7, 0.84]
-            ], [
-                [0, 2, 6, 0.84], [2, 2, 5, 0.82], [4, 2, 6, 0.84], [6, 2, 7, 0.86], [8, 4, 8, 0.88], [12, 4, 7, 0.86]
-            ]) }
-        };
-        const arp = { id: 'vs_arp', type: 'arp', x: 0, y: 0, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.5 }, data: { notes: arpNotes(key, [0, 2, 4, 6]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [3, 5, 0, 2]) },
-            C: { notes: arpNotes(key, [6, 1, 3, 5]) },
-            D: { notes: arpNotes(key, [0, 2, 4, 6, 7, 8]) }
-        };
-        const padChord = { id: 'vs_chord', type: 'chord', x: 0, y: 0, params: { degree: 0, rhythm: 'WHOLE', gate: 0.9, level: 0.66 } };
-        const nodes = [
-            bassRow, lead, siren, arp, padChord,
-            { id: 'vs_bass', type: 'bass', params: { mode: 'Reese', tone: 0.5, det: 0.36, glide: 0.12, cutoff: 0.56, level: 0.86 } },
-            { id: 'vs_synth', type: 'synth', params: { voice: 'POLY', wave: 'SAW', detune: 0.26, cutoff: 0.5, peak: 0.28, opens: 0.48, pitch: 0, glide: 0, attack: 0.04, decay: 0.4, sustain: 0.5, release: 0.35, level: 0.64 } },
-            { id: 'vs_wave', type: 'wave', params: { table: 7, pitch: 12, level: 0.56 } },
-            { id: 'vs_pad', type: 'pad', params: { mode: 'CHOIR', bright: 0.46, spread: 0.74, motion: 0.42, shimmer: 0.4, pitch: 0, attack: 0.7, release: 2.6, level: 0.62 } },
-            { id: 'vs_wind', type: 'wind', params: { pucker: 0.46, gusts: 0.6, tone: 0.58, pitch: 0, attack: 0.22, release: 0.7, level: 0.58 } },
-            { id: 'vs_kick', type: 'noise', params: { mode: 'Kick', tone: 0.36, decay: 0.32, level: 0.86 } },
-            { id: 'vs_snare', type: 'noise', params: { mode: 'Snare', tone: 0.54, decay: 0.18, level: 0.66 } },
-            { id: 'vs_hat', type: 'noise', params: { mode: 'Hat', tone: 0.7, decay: 0.07, level: 0.42 } },
-            { id: 'vs_filter', type: 'filter', params: { mode: 'LP', cutoff: 0.5, res: 0.32, mix: 0.9 } },
-            { id: 'vs_drive', type: 'drive', params: { gain: 0.32, tone: 0.6, mix: 0.46 } },
-            { id: 'vs_delay', type: 'delay', params: { feedback: 0.44, time: 0.34, mix: 0.3 } },
-            { id: 'vs_bitcrush', type: 'bitcrush', params: { bits: 8, rate: 0.5, mix: 0.3 } },
-            { id: 'vs_delay2', type: 'delay', params: { feedback: 0.42, time: 0.26, mix: 0.26 } },
-            { id: 'vs_reverb', type: 'reverb', params: { length: 0.8, dark: 0.5, mix: 0.42 } },
-            { id: 'vs_filter2', type: 'filter', params: { mode: 'BP', cutoff: 0.56, res: 0.28, mix: 0.86 } },
-            { id: 'vs_reverb2', type: 'reverb', params: { length: 0.66, dark: 0.44, mix: 0.32 } },
-            { id: 'vs_lfo', type: 'lfo', params: { rate: 0.28, depth: 0.34, shape: 'SINE' } },
-            { id: 'vs_lfo2', type: 'lfo', params: { rate: 0.18, depth: 0.3, shape: 'TRI' } },
-            { id: 'vs_env', type: 'envelope', params: { attack: 0.04, decay: 0.34, depth: 0.34 } },
-            { id: 'vs_env2', type: 'envelope', params: { attack: 0.06, decay: 0.4, depth: 0.3 } },
-            { id: 'vs_heart', type: 'heart', params: { rate: 1, depth: 0.32 } },
-            mixer(0, 0, [0.84, 0.66, 0.42, 0.86, 0.68, 0.58, 0.66, 0.62])
-        ];
-        const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+            [0, 2, 0, 0.9], [2, 1, 0, 0.72], [3, 2, 4, 0.78], [6, 1, 5, 0.76], [8, 2, 0, 0.86],
+            [10, 2, 6, 0.78], [12, 2, 4, 0.8], [14, 2, 0, 0.78]
+        ], -2) });
+        alt(vsBassRoll, 'C', { bars: 2, notes: twoBars(key, [
+            [0, 6, 0, 0.88], [8, 4, 4, 0.8], [14, 2, 5, 0.76]
+        ], [
+            [0, 6, 0, 0.88], [8, 4, 6, 0.8], [14, 2, 4, 0.78]
+        ], -2) });
+
+        const vsChordRoll = roll('vs_roll_chords', midiChordBars([
+            [[0, 15, [56, 63, 66, 71], 0.78]],
+            [[0, 15, [52, 59, 63, 68], 0.78]],
+            [[0, 15, [47, 54, 59, 63], 0.78]],
+            [[0, 15, [49, 56, 59, 64], 0.78]]
+        ]), 4);
+        alt(vsChordRoll, 'B', { bars: 4, notes: midiChordBars([
+            [[0, 15, [56, 63, 66, 71], 0.78]],
+            [[0, 15, [49, 56, 59, 64], 0.78]],
+            [[0, 15, [52, 59, 63, 68], 0.78]],
+            [[0, 15, [54, 58, 61, 66], 0.78]]
+        ]) });
+
+        const vsLead = roll('vs_roll_lead', tileBars(key, [
+            [[0, 3, 4, 0.8], [4, 2, 2, 0.76], [6, 2, 4, 0.78], [8, 4, 6, 0.84], [12, 2, 4, 0.8], [14, 2, 2, 0.76]],
+            [[0, 4, 1, 0.8], [4, 2, 2, 0.76], [6, 2, 4, 0.78], [8, 3, 5, 0.82], [11, 1, 4, 0.76], [12, 4, 2, 0.82]],
+            [[0, 3, 6, 0.82], [4, 2, 4, 0.78], [6, 2, 6, 0.8], [8, 4, 7, 0.86], [12, 2, 6, 0.8], [14, 2, 4, 0.78]],
+            [[0, 3, 5, 0.8], [4, 2, 4, 0.76], [6, 2, 2, 0.78], [8, 4, 4, 0.82], [12, 2, 2, 0.8], [14, 2, 0, 0.8]]
+        ]), 4);
+        alt(vsLead, 'B', { bars: 4, notes: tileBars(key, [
+            [[0, 2, 2, 0.8], [2, 2, 4, 0.78], [4, 3, 6, 0.82], [8, 2, 4, 0.78], [10, 2, 2, 0.76], [12, 4, 4, 0.8]],
+            [[0, 2, 0, 0.78], [2, 2, 2, 0.78], [4, 4, 4, 0.82], [8, 2, 6, 0.82], [10, 2, 7, 0.84], [12, 4, 4, 0.8]],
+            [[0, 3, 7, 0.84], [4, 2, 6, 0.8], [6, 2, 7, 0.82], [8, 4, 6, 0.84], [12, 3, 4, 0.8], [15, 1, 2, 0.76]],
+            [[0, 4, 4, 0.82], [4, 2, 2, 0.78], [6, 2, 0, 0.76], [8, 6, 2, 0.82]]
+        ]) });
+        alt(vsLead, 'C', { bars: 4, notes: tileBars(key, [
+            [[0, 8, 4, 0.8], [8, 4, 2, 0.78], [12, 4, 0, 0.78]],
+            [[0, 8, 6, 0.82], [8, 4, 4, 0.78], [12, 4, 2, 0.78]],
+            [[0, 8, 5, 0.8], [8, 4, 4, 0.78], [12, 4, 6, 0.8]],
+            [[0, 12, 2, 0.8]]
+        ]) });
+
+        const vsKeys = node('vs_keys', 'keys', { root: 0, voice: 'TRIAD', gate: 0.5, level: 0.6 });
+        const vsKick = noise('vs_kick', 'Kick', { tone: 0.32, decay: 0.32, level: 0.78 },
+            [1, 0, 0, 0, 0, 0, 0.78, 0, 0, 0, 0.88, 0, 0, 0, 0.7, 0]);
+        const vsSnare = noise('vs_snare', 'Snare', { tone: 0.5, decay: 0.17, level: 0.55 },
+            [0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0, 0, 0.92, 0, 0, 0.35]);
+        const vsHat = noise('vs_hat', 'Hat', { tone: 0.68, decay: 0.055, level: 0.38 },
+            [0.65, 0, 0.5, 0, 0.8, 0, 0.5, 0.3, 0.65, 0, 0.5, 0, 0.8, 0, 0.5, 0.35]);
+        const vsBass = node('vs_bass', 'bass', { mode: 'Sub', tone: 0.28, det: 0.04, glide: 0.18, cutoff: 0.42, level: 0.68 });
+        const vsPad = node('vs_pad', 'pad', {
+            mode: 'CHOIR', bright: 0.45, spread: 0.72, motion: 0.45, shimmer: 0.25, pitch: 0,
+            attack: 0.8, release: 2.4, level: 0.58
+        });
+        const vsWind = node('vs_wind', 'wind', { pucker: 0.46, gusts: 0.4, tone: 0.54, pitch: 0, attack: 0.12, release: 0.5, level: 0.42 });
+        const vsFlute = node('vs_flute', 'flute', { tone: 0.58, breath: 0.34, level: 0.54 });
+        const vsSynth = node('vs_synth', 'synth', {
+            voice: 'POLY', wave: 'TRI', detune: 0.14, cutoff: 0.42, peak: 0.18, opens: 0.3,
+            pitch: 0, glide: 0, attack: 0.02, decay: 0.35, sustain: 0.38, release: 0.35, level: 0.46
+        });
+        const vsCrackle = noise('vs_crackle', 'Crackle', { tone: 0.6, decay: 0.09, level: 0.25 },
+            [0.5, 0, 0, 0.2, 0, 0.4, 0, 0, 0.3, 0, 0, 0.5, 0, 0.25, 0, 0.35]);
+        const vsFilter = node('vs_filter', 'filter', { mode: 'LP', cutoff: 0.46, res: 0.18, mix: 0.9 });
+        const vsFilter2 = node('vs_filter2', 'filter', { mode: 'BP', cutoff: 0.6, res: 0.15, mix: 0.8 });
+        const vsReverb = node('vs_reverb', 'reverb', { length: 0.8, dark: 0.5, mix: 0.34 });
+        const vsReverb2 = node('vs_reverb2', 'reverb', { length: 0.7, dark: 0.48, mix: 0.28 });
+        const vsDelay = node('vs_delay', 'delay', { feedback: 0.36, time: 0.34, mix: 0.24 });
+        const vsDelay2 = node('vs_delay2', 'delay', { feedback: 0.28, time: 0.34, mix: 0.18 });
+        const vsLfo = node('vs_lfo', 'lfo', { rate: 0.18, depth: 0.2, shape: 'SINE' });
+        const vsLfo2 = node('vs_lfo2', 'lfo', { rate: 0.4, depth: 0.16, shape: 'TRI' });
+        const vsEnv = node('vs_env', 'envelope', { attack: 0.02, decay: 0.26, depth: 0.2 });
+        const vsEnv2 = node('vs_env2', 'envelope', { attack: 0.05, decay: 0.4, depth: 0.18 });
+        const vsEnv3 = node('vs_env3', 'envelope', { attack: 0.3, decay: 1.2, depth: 0.2 });
+        const vsRand = node('vs_rand', 'random', { rate: 0.75, smooth: 0.7, depth: 0.14 });
+        const vsRand2 = node('vs_rand2', 'random', { rate: 1.25, smooth: 0.6, depth: 0.1 });
+
         list.push(cleanPatch({
-            name: 'Velvet Sirens', bpm: 96, swing: 0.1, key,
-            nodes: packColumns([
-                [byId.vs_steps, byId.vs_roll, byId.vs_roll2, byId.vs_arp, byId.vs_chord],
-                [byId.vs_lfo, byId.vs_lfo2, byId.vs_env, byId.vs_env2, byId.vs_heart],
-                [byId.vs_kick, byId.vs_snare, byId.vs_hat, byId.vs_bass],
-                [byId.vs_synth, byId.vs_wave, byId.vs_pad, byId.vs_wind],
-                [byId.vs_filter, byId.vs_drive, byId.vs_delay, byId.vs_bitcrush, byId.vs_reverb],
-                [byId.vs_delay2, byId.vs_filter2, byId.vs_reverb2],
-                [byId.mixer_master]
+            name: 'Velvet Sirens', bpm: 96, swing: 0.18, key,
+            nodes: layout([
+                [vsBassRoll, vsChordRoll, vsLead, vsKeys],
+                [vsKick, vsSnare, vsHat, vsBass, vsPad, vsWind, vsFlute, vsSynth, vsCrackle],
+                [vsFilter, vsFilter2, vsReverb, vsReverb2, vsDelay, vsDelay2],
+                [vsLfo, vsLfo2, vsEnv, vsEnv2, vsEnv3, vsRand, vsRand2],
+                [mixer(0, 0, [0.72, 0.54, 0.62, 0.62, 0.38, 0.44, 0.36, 0.34], 0.78)]
             ]),
             wires: [
-                { from: 'vs_kick', to: 'mixer_master', port: 'ch1' },
-                { from: 'vs_snare', to: 'mixer_master', port: 'ch2' },
-                { from: 'vs_hat', to: 'mixer_master', port: 'ch3' },
-                { from: 'vs_steps', to: 'vs_bass', port: 'in' }, { from: 'vs_bass', to: 'vs_filter', port: 'in' }, { from: 'vs_filter', to: 'mixer_master', port: 'ch4' },
-                { from: 'vs_roll', to: 'vs_synth', port: 'in' }, { from: 'vs_synth', to: 'vs_drive', port: 'in' }, { from: 'vs_drive', to: 'vs_delay', port: 'in' }, { from: 'vs_delay', to: 'mixer_master', port: 'ch5' },
-                { from: 'vs_arp', to: 'vs_wave', port: 'in' }, { from: 'vs_wave', to: 'vs_bitcrush', port: 'in' }, { from: 'vs_bitcrush', to: 'vs_delay2', port: 'in' }, { from: 'vs_delay2', to: 'mixer_master', port: 'ch6' },
-                { from: 'vs_chord', to: 'vs_pad', port: 'in' }, { from: 'vs_pad', to: 'vs_reverb', port: 'in' }, { from: 'vs_reverb', to: 'mixer_master', port: 'ch7' },
-                { from: 'vs_roll2', to: 'vs_wind', port: 'in' }, { from: 'vs_wind', to: 'vs_filter2', port: 'in' }, { from: 'vs_filter2', to: 'vs_reverb2', port: 'in' }, { from: 'vs_reverb2', to: 'mixer_master', port: 'ch8' },
-                { from: 'vs_lfo', to: 'vs_filter', port: 'p:cutoff' },
-                { from: 'vs_lfo2', to: 'vs_bitcrush', port: 'p:rate' },
-                { from: 'vs_env', to: 'vs_filter2', port: 'p:cutoff' },
-                { from: 'vs_env2', to: 'vs_synth', port: 'p:cutoff' },
-                { from: 'vs_heart', to: 'vs_delay', port: 'p:feedback' }
+                M('vs_kick', 1), M('vs_snare', 2), M('vs_hat', 3),
+                W('vs_roll_bass', 'vs_bass'), W('vs_bass', 'vs_filter'), M('vs_filter', 4),
+                W('vs_roll_chords', 'vs_pad'), W('vs_pad', 'vs_reverb'), M('vs_reverb', 5),
+                W('vs_roll_lead', 'vs_wind'), W('vs_wind', 'vs_flute'), W('vs_flute', 'vs_delay'), W('vs_delay', 'vs_reverb2'), M('vs_reverb2', 6),
+                W('vs_keys', 'vs_synth'), W('vs_synth', 'vs_delay2'), M('vs_delay2', 7),
+                W('vs_crackle', 'vs_filter2'), M('vs_filter2', 8),
+                MOD('vs_lfo', 'vs_pad', 'bright'),
+                MOD('vs_lfo2', 'vs_synth', 'cutoff'),
+                MOD('vs_env', 'vs_filter', 'cutoff'),
+                MOD('vs_env2', 'vs_wind', 'pucker'),
+                MOD('vs_env3', 'vs_flute', 'breath'),
+                MOD('vs_rand', 'vs_pad', 'shimmer'),
+                MOD('vs_rand2', 'vs_delay2', 'feedback')
             ],
             sections: [
-                { name: 'Intro', bars: 4, off: ['vs_kick', 'vs_snare', 'vs_hat', 'vs_bass', 'vs_wind'], pat: 'A', fill: false, sweep: 'fade-in' },
-                { name: 'Cruise', bars: 6, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Sirens', bars: 4, off: ['vs_kick', 'vs_snare', 'vs_hat', 'vs_bass'], pat: 'B', fill: false, sweep: 'lp-in' },
-                { name: 'Chase', bars: 6, off: [], pat: 'D', fill: true, sweep: 'none' },
-                { name: 'Drift', bars: 4, off: ['vs_kick', 'vs_snare', 'vs_hat', 'vs_bass'], pat: 'C', fill: false, sweep: 'fade-out' }
+                { name: 'Velvet', bars: 4, off: ['vs_kick', 'vs_snare', 'vs_hat', 'vs_bass', 'vs_synth'], pat: 'A', fill: false, sweep: 'fade-in' },
+                { name: 'Sirens', bars: 6, off: ['vs_crackle'], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Hush', bars: 4, off: ['vs_kick', 'vs_snare', 'vs_hat', 'vs_bass', 'vs_synth'], pat: 'B', fill: false, sweep: 'lp-out' },
+                { name: 'Sway', bars: 4, off: [], pat: 'B', fill: true, sweep: 'none' },
+                { name: 'Smoke', bars: 3, off: ['vs_kick', 'vs_snare', 'vs_bass', 'vs_synth'], pat: 'C', fill: false, sweep: 'lp-in' },
+                { name: 'Fade', bars: 3, off: ['vs_kick', 'vs_snare', 'vs_hat', 'vs_bass', 'vs_crackle'], pat: 'B', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));
@@ -1263,137 +1446,282 @@ export const PRESETS = (() => {
 
     // 15 ----------------------------------------------------------- Afterglow Heist
     {
-        // C# harmonic minor — finale: driving square bass, dual arps, distorted poly stabs, wide lead and dawn chorus sparkle.
-        const key = { root: 1, scale: 'harmonic' };
-        const bassRow = steps('ah_steps', 0, 0, key, stepHits(key, [
-            [0, 0, 0.96, 0], [1, 0, 0.72, 0], [2, 0, 0.86, 1], [3, 0, 0.8, 0], [4, 4, 0.86, 0], [5, 0, 0.72, 0], [6, 0, 0.85, 1], [7, 5, 0.8, 0],
-            [8, 0, 0.96, 0], [9, 0, 0.72, 0], [10, 0, 0.86, 1], [11, 1, 0.8, 0], [12, 4, 0.86, 0], [13, 6, 0.8, 0], [14, 4, 0.84, 0], [15, 0, 0.8, 0]
-        ], -1));
-        bassRow.alt = {
-            B: { steps: stepHits(key, [[0, 0, 0.96, 0], [2, 0, 0.85, 1], [3, 4, 0.8, 0], [4, 0, 0.88, 0], [6, 0, 0.84, 1], [7, 6, 0.8, 0], [8, 0, 0.96, 0], [10, 0, 0.85, 1], [11, 1, 0.8, 0], [12, 4, 0.86, 0], [13, 5, 0.8, 0], [14, 4, 0.84, 0], [15, 3, 0.8, 0]], -1) },
-            C: { steps: stepHits(key, [[0, 0, 0.92, 0], [4, 0, 0.82, 0], [7, 4, 0.78, 0], [8, 0, 0.9, 0], [12, 4, 0.82, 0], [14, 0, 0.78, 0]], -1) },
-            D: { steps: stepHits(key, [[0, 0, 0.97, 0], [1, 0, 0.74, 0], [2, 0, 0.86, 1], [3, 0, 0.8, 0], [4, 4, 0.86, 0], [5, 0, 0.74, 0], [6, 0, 0.86, 1], [7, 5, 0.82, 0], [8, 0, 0.97, 0], [9, 0, 0.74, 0], [10, 0, 0.88, 1], [11, 1, 0.82, 0], [12, 4, 0.88, 0], [13, 6, 0.82, 0], [14, 4, 0.86, 0], [15, 3, 0.82, 0]], -1) }
-        };
-        const lead = roll('ah_roll', 0, 0, key, twoBars(key, [
-            [0, 2, 7, 0.9], [2, 1, 6, 0.82], [3, 1, 5, 0.82], [4, 2, 4, 0.86], [6, 2, 3, 0.84], [8, 1, 4, 0.86], [9, 1, 5, 0.82], [10, 2, 6, 0.88], [12, 2, 5, 0.84], [14, 2, 4, 0.84]
+        // C# harmonic minor, 126 — cinematic breakbeat heist: chopped break,
+        // growling bass, noir harmonica riding wind, saw string chords, tense
+        // wave arp, square keys stabs and a quiet reinforced kick/hat.
+        const key = k15;
+        const ahSteps = steps('ah_steps_bass', stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.74, 0], [4, 0, 0.84, 0], [5, 0, 0.78, 1], [6, 6, 0.8, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.76, 0], [11, 4, 0.82, 1], [12, 0, 0.86, 0], [14, 5, 0.8, 0], [15, 6, 0.78, 0]
+        ], -1), { gate: 0.68, accent: 0.55 });
+        alt(ahSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.76, 0], [4, 6, 0.84, 1], [6, 0, 0.8, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.76, 0], [11, 4, 0.82, 0], [12, 0, 0.86, 1], [14, 2, 0.8, 0], [15, 0, 0.78, 0]
+        ], -1) });
+        alt(ahSteps, 'C', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [3, 0, 0.8, 1], [4, 0, 0.84, 0], [6, 4, 0.82, 0], [8, 0, 0.92, 0],
+            [10, 6, 0.82, 0], [12, 0, 0.86, 0], [14, 5, 0.82, 1], [15, 0, 0.78, 0]
+        ], -1) });
+        alt(ahSteps, 'D', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.78, 0], [3, 6, 0.8, 0], [4, 0, 0.86, 1], [6, 4, 0.82, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.78, 0], [11, 6, 0.8, 0], [12, 4, 0.84, 1], [14, 2, 0.8, 0], [15, 0, 0.78, 0]
+        ], -1) });
+
+        const ahLead = roll('ah_roll_lead', twoBars(key, [
+            [0, 3, 4, 0.84], [4, 1, 3, 0.76], [5, 1, 2, 0.76], [6, 2, 1, 0.78], [8, 3, 0, 0.86], [12, 2, 2, 0.8], [14, 2, 4, 0.82]
         ], [
-            [0, 2, 7, 0.9], [2, 1, 8, 0.84], [3, 1, 7, 0.84], [4, 2, 6, 0.86], [6, 2, 5, 0.84], [8, 2, 6, 0.86], [10, 1, 7, 0.84], [11, 1, 8, 0.86], [12, 2, 7, 0.9], [14, 2, 6, 0.86]
+            [0, 3, 4, 0.84], [4, 2, 6, 0.84], [6, 2, 7, 0.86], [8, 3, 4, 0.82], [11, 1, 3, 0.76], [12, 4, 2, 0.82]
         ]), 2);
-        lead.alt = {
-            B: { bars: 2, notes: twoBars(key, [
-                [0, 2, 4, 0.86], [2, 1, 5, 0.8], [3, 1, 6, 0.82], [4, 2, 7, 0.88], [6, 2, 6, 0.82], [8, 1, 5, 0.82], [9, 1, 4, 0.82], [10, 2, 5, 0.86], [12, 2, 4, 0.84], [14, 2, 2, 0.82]
-            ], [
-                [0, 2, 4, 0.86], [2, 1, 6, 0.82], [3, 1, 7, 0.84], [4, 2, 8, 0.9], [6, 2, 7, 0.84], [8, 1, 6, 0.84], [9, 1, 5, 0.82], [10, 2, 4, 0.86], [12, 2, 2, 0.84], [14, 2, 0, 0.84]
-            ]) },
-            C: { bars: 1, notes: line(key, [[0, 4, 7, 0.84], [4, 2, 6, 0.8], [6, 2, 4, 0.82], [8, 4, 2, 0.82], [12, 2, 1, 0.8], [14, 2, 2, 0.82]]) },
-            D: { bars: 2, notes: twoBars(key, [
-                [0, 1, 4, 0.88], [1, 1, 6, 0.82], [2, 1, 7, 0.88], [3, 2, 8, 0.9], [5, 1, 7, 0.82], [6, 1, 6, 0.82], [7, 1, 4, 0.84], [8, 2, 6, 0.86], [10, 1, 7, 0.84], [11, 1, 8, 0.86], [12, 2, 7, 0.88], [14, 2, 4, 0.86]
-            ], [
-                [0, 1, 7, 0.88], [1, 1, 8, 0.84], [2, 2, 7, 0.9], [4, 1, 6, 0.84], [5, 1, 7, 0.82], [6, 2, 8, 0.84], [8, 2, 7, 0.88], [10, 2, 4, 0.84], [12, 2, 6, 0.86], [14, 2, 7, 0.88]
-            ]) }
-        };
-        const stabRoll = roll('ah_roll_stab', 0, 0, key, chordBars(key, [
-            [[0, 2, [0, 2, 4], 0.92], [3, 1, [0, 2, 4], 0.82], [6, 2, [0, 2, 4, 7], 0.88], [10, 2, [5, 0, 2], 0.86], [12, 1, [5, 0, 2], 0.8], [14, 2, [5, 0, 2, 6], 0.86]],
-            [[0, 2, [3, 5, 0], 0.9], [3, 1, [3, 5, 0], 0.82], [6, 2, [3, 5, 0, 7], 0.86], [10, 2, [4, 6, 1], 0.88], [12, 1, [4, 6, 1], 0.82], [14, 2, [4, 6, 1, 7], 0.88]]
-        ]), 2);
-        stabRoll.alt = {
-            B: { bars: 2, notes: chordBars(key, [
-                [[0, 2, [0, 2, 4], 0.92], [3, 1, [0, 2, 4], 0.82], [6, 2, [0, 2, 4, 7], 0.88], [10, 2, [3, 5, 0], 0.88], [12, 1, [3, 5, 0], 0.82], [14, 2, [3, 5, 0, 7], 0.88]],
-                [[0, 2, [5, 0, 2], 0.9], [3, 1, [5, 0, 2], 0.82], [6, 2, [5, 0, 2, 7], 0.86], [10, 2, [4, 6, 1], 0.88], [12, 1, [4, 6, 1], 0.82], [14, 2, [4, 6, 1, 7], 0.88]]
-            ]) },
-            C: { bars: 1, notes: chordBars(key, [
-                [[0, 2, [0, 2, 4], 0.9], [4, 2, [0, 2, 4], 0.82], [8, 2, [5, 0, 2], 0.88], [12, 2, [5, 0, 2], 0.82]]
-            ]) },
-            D: { bars: 2, notes: chordBars(key, [
-                [[0, 1, [0, 2, 4], 0.92], [2, 1, [0, 2, 4], 0.84], [3, 1, [0, 2, 4], 0.82], [6, 2, [0, 2, 4, 7], 0.9], [8, 1, [5, 0, 2], 0.88], [10, 1, [5, 0, 2], 0.84], [11, 1, [5, 0, 2], 0.82], [14, 2, [5, 0, 2, 6], 0.88]],
-                [[0, 1, [3, 5, 0], 0.92], [2, 1, [3, 5, 0], 0.84], [3, 1, [3, 5, 0], 0.82], [6, 2, [3, 5, 0, 7], 0.9], [8, 1, [4, 6, 1], 0.88], [10, 1, [4, 6, 1], 0.84], [11, 1, [4, 6, 1], 0.82], [14, 2, [4, 6, 1, 7], 0.9]]
-            ]) }
-        };
-        const arp = { id: 'ah_arp', type: 'arp', x: 0, y: 0, params: { mode: 'Up-Down', rate: '1/16', octaves: 2, gate: 0.55 }, data: { notes: arpNotes(key, [0, 2, 4, 6]) } };
-        arp.alt = {
-            B: { notes: arpNotes(key, [5, 0, 2, 4]) },
-            C: { notes: arpNotes(key, [3, 5, 0, 2]) },
-            D: { notes: arpNotes(key, [4, 6, 1, 3]) }
-        };
-        const spark = roll('ah_roll_spark', 0, 0, key, tileBars(key, [
-            [[0, 1, 7, 0.82], [1, 1, 8, 0.76], [2, 1, 9, 0.8], [3, 1, 10, 0.76], [4, 1, 11, 0.82], [5, 1, 10, 0.76], [6, 1, 9, 0.8], [7, 1, 8, 0.76], [8, 1, 7, 0.82], [9, 1, 8, 0.76], [10, 1, 9, 0.8], [11, 1, 10, 0.76], [12, 2, 11, 0.84], [14, 2, 9, 0.8]],
-            [[0, 1, 8, 0.82], [1, 1, 9, 0.76], [2, 1, 10, 0.8], [3, 1, 11, 0.76], [4, 1, 12, 0.84], [5, 1, 11, 0.76], [6, 1, 10, 0.8], [7, 1, 9, 0.76], [8, 2, 8, 0.82], [10, 2, 9, 0.8], [12, 2, 10, 0.86], [14, 2, 11, 0.86]]
-        ], -1), 2);
-        spark.alt = {
-            B: { bars: 2, notes: tileBars(key, [
-                [[0, 1, 9, 0.82], [1, 1, 10, 0.76], [2, 1, 11, 0.8], [3, 1, 12, 0.8], [4, 2, 11, 0.82], [6, 1, 10, 0.78], [7, 1, 9, 0.78], [8, 1, 8, 0.8], [9, 1, 9, 0.78], [10, 1, 10, 0.8], [11, 1, 11, 0.8], [12, 2, 12, 0.86], [14, 2, 13, 0.84]],
-                [[0, 2, 12, 0.86], [2, 1, 11, 0.8], [3, 1, 10, 0.8], [4, 2, 9, 0.82], [6, 2, 8, 0.8], [8, 1, 9, 0.8], [9, 1, 10, 0.8], [10, 2, 11, 0.84], [12, 2, 12, 0.86], [14, 2, 13, 0.88]]
-            ], -1) },
-            C: { bars: 1, notes: tileBars(key, [
-                [[0, 2, 7, 0.82], [2, 2, 9, 0.78], [4, 2, 11, 0.82], [6, 2, 12, 0.84], [8, 2, 11, 0.8], [10, 2, 9, 0.8], [12, 2, 8, 0.8], [14, 2, 7, 0.82]]
-            ], -1) },
-            D: { bars: 2, notes: tileBars(key, [
-                [[0, 1, 7, 0.84], [1, 1, 9, 0.78], [2, 1, 11, 0.82], [3, 1, 12, 0.84], [4, 1, 11, 0.8], [5, 1, 9, 0.78], [6, 1, 8, 0.8], [7, 1, 9, 0.8], [8, 1, 10, 0.82], [9, 1, 11, 0.84], [10, 1, 12, 0.86], [11, 1, 13, 0.84], [12, 2, 12, 0.86], [14, 2, 10, 0.82]],
-                [[0, 1, 9, 0.84], [1, 1, 10, 0.78], [2, 1, 11, 0.82], [3, 1, 12, 0.84], [4, 1, 13, 0.86], [5, 1, 12, 0.82], [6, 1, 11, 0.8], [7, 1, 10, 0.8], [8, 2, 9, 0.82], [10, 2, 11, 0.84], [12, 2, 12, 0.86], [14, 2, 13, 0.88]]
-            ], -1) }
-        };
-        const nodes = [
-            bassRow, lead, stabRoll, arp, spark,
-            { id: 'ah_kick', type: 'noise', params: { mode: 'Kick', tone: 0.36, decay: 0.3, level: 0.88 } },
-            { id: 'ah_clap', type: 'noise', params: { mode: 'Clap', tone: 0.56, decay: 0.22, level: 0.7 } },
-            { id: 'ah_hat', type: 'noise', params: { mode: 'Hat', tone: 0.72, decay: 0.06, level: 0.43 } },
-            { id: 'ah_bass', type: 'bass', params: { mode: 'Square', tone: 0.52, det: 0.04, glide: 0.04, cutoff: 0.62, level: 0.88 } },
-            { id: 'ah_synth', type: 'synth', params: { voice: 'MONO', wave: 'SAW', detune: 0.16, cutoff: 0.5, peak: 0.44, opens: 0.58, pitch: 0, glide: 0.1, attack: 0.008, decay: 0.26, sustain: 0.3, release: 0.18, level: 0.7 } },
-            { id: 'ah_synth2', type: 'synth', params: { voice: 'POLY', wave: 'SAW', detune: 0.36, cutoff: 0.5, peak: 0.32, opens: 0.5, pitch: 0, glide: 0, attack: 0.008, decay: 0.3, sustain: 0.26, release: 0.22, level: 0.62 } },
-            { id: 'ah_wave', type: 'wave', params: { table: 11, pitch: 12, level: 0.54 } },
-            { id: 'ah_wave2', type: 'wave', params: { table: 13, pitch: 0, level: 0.5 } },
-            { id: 'ah_drive', type: 'drive', params: { gain: 0.5, tone: 0.56, mix: 0.6 } },
-            { id: 'ah_drive2', type: 'drive', params: { gain: 0.4, tone: 0.62, mix: 0.52 } },
-            { id: 'ah_delay', type: 'delay', params: { feedback: 0.4, time: 0.26, mix: 0.26 } },
-            { id: 'ah_drive3', type: 'drive', params: { gain: 0.28, tone: 0.64, mix: 0.4 } },
-            { id: 'ah_filter', type: 'filter', params: { mode: 'LP', cutoff: 0.54, res: 0.36, mix: 0.9 } },
-            { id: 'ah_reverb', type: 'reverb', params: { length: 0.6, dark: 0.42, mix: 0.3 } },
-            { id: 'ah_filter2', type: 'filter', params: { mode: 'BP', cutoff: 0.56, res: 0.32, mix: 0.84 } },
-            { id: 'ah_bitcrush', type: 'bitcrush', params: { bits: 6, rate: 0.48, mix: 0.42 } },
-            { id: 'ah_delay2', type: 'delay', params: { feedback: 0.44, time: 0.24, mix: 0.3 } },
-            { id: 'ah_reverb2', type: 'reverb', params: { length: 0.7, dark: 0.4, mix: 0.34 } },
-            { id: 'ah_lfo', type: 'lfo', params: { rate: 2.1, depth: 0.32, shape: 'TRI' } },
-            { id: 'ah_env', type: 'envelope', params: { attack: 0.02, decay: 0.3, depth: 0.38 } },
-            { id: 'ah_env2', type: 'envelope', params: { attack: 0.03, decay: 0.28, depth: 0.34 } },
-            { id: 'ah_heart', type: 'heart', params: { rate: 1, depth: 0.34 } },
-            { id: 'ah_random', type: 'random', params: { rate: 5, smooth: 0.35, depth: 0.26 } },
-            { id: 'ah_pslide', type: 'pitchslide', params: { time: 0.35, depth: 0.2 } },
-            mixer(0, 0, [0.88, 0.7, 0.43, 0.86, 0.72, 0.62, 0.54, 0.52])
-        ];
-        const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+        alt(ahLead, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 2, 0, 0.84], [2, 2, 4, 0.8], [4, 2, 6, 0.84], [6, 2, 7, 0.86], [8, 2, 6, 0.82], [10, 2, 4, 0.8], [12, 4, 2, 0.82]
+        ], [
+            [0, 2, 0, 0.84], [2, 2, 2, 0.8], [4, 2, 4, 0.82], [6, 2, 7, 0.86], [8, 4, 6, 0.84], [12, 2, 4, 0.8], [14, 2, 6, 0.82]
+        ]) });
+        alt(ahLead, 'C', { bars: 2, notes: twoBars(key, [
+            [0, 4, 7, 0.84], [4, 2, 6, 0.8], [6, 2, 4, 0.78], [8, 4, 2, 0.8], [14, 2, 0, 0.78]
+        ], [
+            [0, 4, 4, 0.82], [4, 2, 2, 0.78], [6, 2, 0, 0.8], [8, 4, 1, 0.78], [12, 2, 0, 0.8], [14, 2, 2, 0.76]
+        ]) });
+
+        const ahChordRoll = roll('ah_roll_chords', midiChordBars([
+            [[0, 15, [49, 56, 61, 64], 0.78]],
+            [[0, 15, [45, 52, 57, 61], 0.78]],
+            [[0, 15, [42, 49, 54, 57], 0.78]],
+            [[0, 15, [52, 56, 59, 64], 0.78]]
+        ]), 4);
+        alt(ahChordRoll, 'B', { bars: 4, notes: midiChordBars([
+            [[0, 15, [49, 56, 61, 64], 0.78]],
+            [[0, 15, [42, 49, 54, 57], 0.78]],
+            [[0, 15, [45, 52, 57, 61], 0.78]],
+            [[0, 15, [52, 56, 59, 64], 0.78]]
+        ]) });
+
+        const ahArp = arp('ah_arp', arpNotes(key, [0, 2, 4, 6, 8]), { mode: 'Up-Down', rate: '1/16', octaves: 1, gate: 0.45 });
+        alt(ahArp, 'B', { notes: arpNotes(key, [0, 2, 4, 7, 9]) });
+        alt(ahArp, 'C', { notes: arpNotes(key, [0, 3, 4, 6]) });
+
+        const ahKeys = node('ah_keys', 'keys', { root: 0, voice: 'TRIAD', gate: 0.4, level: 0.62 });
+        const ahBreakNode = brk('ah_break', [0, 2, 2, 5, 1, 2, 2, 6, 8, 2, 5, 2, 1, 2, 5, 6], { crunch: 0.3, speed: 1, pitch: 0, level: 0.72 });
+        alt(ahBreakNode, 'B', { slices: [0, 6, 2, 5, 1, 2, 5, 2, 0, 2, 6, 2, 1, 9, 5, 7] });
+        alt(ahBreakNode, 'C', { slices: [0, 2, 2, 5, 1, 2, 2, 6, 0, 2, 2, 5, 1, 2, 7, 6] });
+        alt(ahBreakNode, 'D', { slices: [0, 6, 5, 2, 1, 2, 5, 2, 0, 2, 5, 6, 1, 2, 5, 7] });
+
+        const ahKick = noise('ah_kick', 'Kick', { tone: 0.3, decay: 0.3, level: 0.64 },
+            [1, 0, 0, 0, 0, 0, 0, 0, 0.88, 0, 0, 0, 0, 0, 0.55, 0]);
+        const ahHat = noise('ah_hat', 'Hat', { tone: 0.72, decay: 0.04, level: 0.4 },
+            [0.45, 0, 0.75, 0.3, 0.45, 0, 0.8, 0.3, 0.45, 0, 0.75, 0.3, 0.45, 0, 0.8, 0.35]);
+        const ahBass = node('ah_bass', 'bass', { mode: 'Growl', tone: 0.55, det: 0.24, glide: 0.14, cutoff: 0.5, level: 0.68 });
+        const ahWind = node('ah_wind', 'wind', { pucker: 0.42, gusts: 0.38, tone: 0.52, pitch: 0, attack: 0.06, release: 0.4, level: 0.44 });
+        const ahHarmonica = node('ah_harmonica', 'harmonica', { cup: 0.58, reed: 0.46, level: 0.62 });
+        const ahSynth = node('ah_synth', 'synth', {
+            voice: 'POLY', wave: 'SAW', detune: 0.16, cutoff: 0.44, peak: 0.22, opens: 0.34,
+            pitch: 0, glide: 0, attack: 0.05, decay: 0.45, sustain: 0.48, release: 0.4, level: 0.5
+        });
+        const ahWave = wave('ah_wave', [12, 15, 14, 12, 9, 6, 4, 3, 4, 6, 9, 11, 13, 14, 12, 10], { table: 11, pitch: 0, level: 0.5 });
+        const ahSynth2 = node('ah_synth2', 'synth', {
+            voice: 'POLY', wave: 'SQUARE', detune: 0.1, cutoff: 0.5, peak: 0.24, opens: 0.4,
+            pitch: 0, glide: 0, attack: 0.01, decay: 0.16, sustain: 0.2, release: 0.14, level: 0.46
+        });
+        const ahFilter = node('ah_filter', 'filter', { mode: 'LP', cutoff: 0.78, res: 0.16, mix: 0.85 });
+        const ahFilter2 = node('ah_filter2', 'filter', { mode: 'LP', cutoff: 0.5, res: 0.26, mix: 0.9 });
+        const ahDelay = node('ah_delay', 'delay', { feedback: 0.3, time: 0.28, mix: 0.2 });
+        const ahDelay2 = node('ah_delay2', 'delay', { feedback: 0.34, time: 0.22, mix: 0.18 });
+        const ahReverb = node('ah_reverb', 'reverb', { length: 0.66, dark: 0.5, mix: 0.26 });
+        const ahReverb2 = node('ah_reverb2', 'reverb', { length: 0.72, dark: 0.46, mix: 0.26 });
+        const ahReverb3 = node('ah_reverb3', 'reverb', { length: 0.5, dark: 0.5, mix: 0.2 });
+        const ahBitcrush = node('ah_bitcrush', 'bitcrush', { bits: 9, rate: 0.55, mix: 0.22 });
+        const ahEnv = node('ah_env', 'envelope', { attack: 0.02, decay: 0.28, depth: 0.22 });
+        const ahEnv2 = node('ah_env2', 'envelope', { attack: 0.03, decay: 0.3, depth: 0.2 });
+        const ahLfo = node('ah_lfo', 'lfo', { rate: 0.35, depth: 0.16, shape: 'SINE' });
+        const ahLfo2 = node('ah_lfo2', 'lfo', { rate: 0.5, depth: 0.1, shape: 'TRI' });
+        const ahRand = node('ah_rand', 'random', { rate: 2, smooth: 0.5, depth: 0.14 });
+        const ahRand2 = node('ah_rand2', 'random', { rate: 1.25, smooth: 0.6, depth: 0.12 });
+
         list.push(cleanPatch({
-            name: 'Afterglow Heist', bpm: 126, swing: 0.05, key,
-            nodes: packColumns([
-                [byId.ah_steps, byId.ah_roll, byId.ah_roll_stab, byId.ah_arp, byId.ah_roll_spark],
-                [byId.ah_lfo, byId.ah_env, byId.ah_env2, byId.ah_heart, byId.ah_random, byId.ah_pslide],
-                [byId.ah_kick, byId.ah_clap, byId.ah_hat, byId.ah_bass],
-                [byId.ah_synth, byId.ah_synth2, byId.ah_wave, byId.ah_wave2],
-                [byId.ah_drive, byId.ah_drive2, byId.ah_delay, byId.ah_drive3, byId.ah_filter, byId.ah_reverb],
-                [byId.ah_filter2, byId.ah_bitcrush, byId.ah_delay2, byId.ah_reverb2, byId.mixer_master]
+            name: 'Afterglow Heist', bpm: 126, swing: 0.08, key,
+            nodes: layout([
+                [ahSteps, ahArp, ahLead, ahChordRoll, ahKeys, ahEnv, ahEnv2, ahLfo, ahLfo2, ahRand, ahRand2],
+                [ahBreakNode, ahKick, ahHat, ahBass, ahWind, ahHarmonica, ahSynth, ahWave, ahSynth2],
+                [ahFilter, ahFilter2, ahBitcrush, ahDelay, ahDelay2, ahReverb, ahReverb2, ahReverb3],
+                [mixer(0, 0, [0.66, 0.68, 0.62, 0.56, 0.46, 0.54, 0.54, 0.46], 0.79)]
             ]),
             wires: [
-                { from: 'ah_kick', to: 'mixer_master', port: 'ch1' },
-                { from: 'ah_clap', to: 'mixer_master', port: 'ch2' },
-                { from: 'ah_hat', to: 'mixer_master', port: 'ch3' },
-                { from: 'ah_steps', to: 'ah_bass', port: 'in' }, { from: 'ah_bass', to: 'ah_drive', port: 'in' }, { from: 'ah_drive', to: 'mixer_master', port: 'ch4' },
-                { from: 'ah_roll', to: 'ah_synth', port: 'in' }, { from: 'ah_synth', to: 'ah_drive2', port: 'in' }, { from: 'ah_drive2', to: 'ah_delay', port: 'in' }, { from: 'ah_delay', to: 'mixer_master', port: 'ch5' },
-                { from: 'ah_roll_stab', to: 'ah_synth2', port: 'in' }, { from: 'ah_synth2', to: 'ah_drive3', port: 'in' }, { from: 'ah_drive3', to: 'ah_filter', port: 'in' }, { from: 'ah_filter', to: 'ah_reverb', port: 'in' }, { from: 'ah_reverb', to: 'mixer_master', port: 'ch6' },
-                { from: 'ah_arp', to: 'ah_wave', port: 'in' }, { from: 'ah_wave', to: 'ah_filter2', port: 'in' }, { from: 'ah_filter2', to: 'ah_bitcrush', port: 'in' }, { from: 'ah_bitcrush', to: 'mixer_master', port: 'ch7' },
-                { from: 'ah_roll_spark', to: 'ah_wave2', port: 'in' }, { from: 'ah_wave2', to: 'ah_delay2', port: 'in' }, { from: 'ah_delay2', to: 'ah_reverb2', port: 'in' }, { from: 'ah_reverb2', to: 'mixer_master', port: 'ch8' },
-                { from: 'ah_lfo', to: 'ah_bass', port: 'p:cutoff' },
-                { from: 'ah_env', to: 'ah_filter', port: 'p:cutoff' },
-                { from: 'ah_env2', to: 'ah_filter2', port: 'p:cutoff' },
-                { from: 'ah_heart', to: 'ah_reverb', port: 'p:mix' },
-                { from: 'ah_random', to: 'ah_bitcrush', port: 'p:rate' },
-                { from: 'ah_pslide', to: 'ah_synth', port: 'p:cutoff' }
+                W('ah_break', 'ah_filter'), M('ah_filter', 1),
+                W('ah_steps_bass', 'ah_bass'), W('ah_bass', 'ah_filter2'), M('ah_filter2', 2),
+                W('ah_roll_lead', 'ah_wind'), W('ah_wind', 'ah_harmonica'), W('ah_harmonica', 'ah_delay'), W('ah_delay', 'ah_reverb'), M('ah_reverb', 3),
+                W('ah_roll_chords', 'ah_synth'), W('ah_synth', 'ah_reverb2'), M('ah_reverb2', 4),
+                W('ah_arp', 'ah_wave'), W('ah_wave', 'ah_bitcrush'), W('ah_bitcrush', 'ah_delay2'), M('ah_delay2', 5),
+                W('ah_keys', 'ah_synth2'), W('ah_synth2', 'ah_reverb3'), M('ah_reverb3', 6),
+                M('ah_kick', 7), M('ah_hat', 8),
+                MOD('ah_env', 'ah_filter2', 'cutoff'),
+                MOD('ah_env2', 'ah_filter', 'cutoff'),
+                MOD('ah_lfo', 'ah_synth', 'cutoff'),
+                MOD('ah_lfo2', 'ah_delay2', 'feedback'),
+                MOD('ah_rand', 'ah_harmonica', 'cup'),
+                MOD('ah_rand2', 'ah_synth2', 'cutoff')
             ],
             sections: [
-                { name: 'Intro', bars: 4, off: ['ah_kick', 'ah_clap', 'ah_hat', 'ah_bass'], pat: 'A', fill: false, sweep: 'fade-in' },
+                { name: 'Case', bars: 4, off: ['ah_break', 'ah_kick', 'ah_bass', 'ah_synth2', 'ah_hat'], pat: 'A', fill: false, sweep: 'lp-in' },
                 { name: 'Heist', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
-                { name: 'Break', bars: 4, off: ['ah_kick', 'ah_clap', 'ah_bass'], pat: 'C', fill: false, sweep: 'lp-in' },
-                { name: 'Drop', bars: 8, off: [], pat: 'D', fill: true, sweep: 'none' },
-                { name: 'Twist', bars: 4, off: [], pat: 'B', fill: true, sweep: 'none' },
-                { name: 'Dawn', bars: 4, off: ['ah_kick', 'ah_clap', 'ah_hat', 'ah_bass'], pat: 'C', fill: false, sweep: 'fade-out' }
+                { name: 'Alarm', bars: 4, off: ['ah_break', 'ah_kick', 'ah_bass', 'ah_synth2', 'ah_hat'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Chase', bars: 6, off: [], pat: 'B', fill: true, sweep: 'none' },
+                { name: 'Twist', bars: 4, off: ['ah_break', 'ah_kick', 'ah_hat', 'ah_bass', 'ah_synth2'], pat: 'C', fill: false, sweep: 'lp-out' },
+                { name: 'Fade', bars: 4, off: ['ah_break', 'ah_kick', 'ah_hat', 'ah_bass', 'ah_synth2', 'ah_wave'], pat: 'C', fill: false, sweep: 'fade-out' }
+            ],
+            at: 0, playSong: false
+        }));
+    }
+
+    // 16 ----------------------------------------------------------- Afterglow Heist (Extended)
+    {
+        // The long cut of Afterglow Heist: same C# harmonic minor heist at 126,
+        // stretched to nine sections (~1:43). New pattern-D growl bass, break,
+        // harmonica lead, chord lift and arp sit beside new wave-table timbres
+        // for B/C/D and a driven saw-chord stack. Arc: Case -> Heist -> Alarm ->
+        // Chase -> Twist -> Heist II -> Getaway -> Afterglow -> Fade.
+        const key = k15;
+        const ahxSteps = steps('ahx_steps_bass', stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.74, 0], [4, 0, 0.84, 0], [5, 0, 0.78, 1], [6, 6, 0.8, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.76, 0], [11, 4, 0.82, 1], [12, 0, 0.86, 0], [14, 5, 0.8, 0], [15, 6, 0.78, 0]
+        ], -1), { gate: 0.68, accent: 0.55 });
+        alt(ahxSteps, 'B', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.76, 0], [4, 6, 0.84, 1], [6, 0, 0.8, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.76, 0], [11, 4, 0.82, 0], [12, 0, 0.86, 1], [14, 2, 0.8, 0], [15, 0, 0.78, 0]
+        ], -1) });
+        alt(ahxSteps, 'C', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [3, 0, 0.8, 1], [4, 0, 0.84, 0], [6, 4, 0.82, 0], [8, 0, 0.92, 0],
+            [10, 6, 0.82, 0], [12, 0, 0.86, 0], [14, 5, 0.82, 1], [15, 0, 0.78, 0]
+        ], -1) });
+        alt(ahxSteps, 'D', { steps: stepHits(key, [
+            [0, 0, 0.94, 0], [2, 0, 0.78, 0], [3, 6, 0.8, 0], [4, 0, 0.86, 1], [6, 4, 0.82, 0], [8, 0, 0.92, 0],
+            [10, 0, 0.78, 0], [11, 6, 0.8, 0], [12, 4, 0.84, 1], [14, 2, 0.8, 0], [15, 0, 0.78, 0]
+        ], -1) });
+
+        const ahxLead = roll('ahx_roll_lead', twoBars(key, [
+            [0, 3, 4, 0.84], [4, 1, 3, 0.76], [5, 1, 2, 0.76], [6, 2, 1, 0.78], [8, 3, 0, 0.86], [12, 2, 2, 0.8], [14, 2, 4, 0.82]
+        ], [
+            [0, 3, 4, 0.84], [4, 2, 6, 0.84], [6, 2, 7, 0.86], [8, 3, 4, 0.82], [11, 1, 3, 0.76], [12, 4, 2, 0.82]
+        ]), 2);
+        alt(ahxLead, 'B', { bars: 2, notes: twoBars(key, [
+            [0, 2, 0, 0.84], [2, 2, 4, 0.8], [4, 2, 6, 0.84], [6, 2, 7, 0.86], [8, 2, 6, 0.82], [10, 2, 4, 0.8], [12, 4, 2, 0.82]
+        ], [
+            [0, 2, 0, 0.84], [2, 2, 2, 0.8], [4, 2, 4, 0.82], [6, 2, 7, 0.86], [8, 4, 6, 0.84], [12, 2, 4, 0.8], [14, 2, 6, 0.82]
+        ]) });
+        alt(ahxLead, 'C', { bars: 2, notes: twoBars(key, [
+            [0, 4, 7, 0.84], [4, 2, 6, 0.8], [6, 2, 4, 0.78], [8, 4, 2, 0.8], [14, 2, 0, 0.78]
+        ], [
+            [0, 4, 4, 0.82], [4, 2, 2, 0.78], [6, 2, 0, 0.8], [8, 4, 1, 0.78], [12, 2, 0, 0.8], [14, 2, 2, 0.76]
+        ]) });
+        alt(ahxLead, 'D', { bars: 2, notes: twoBars(key, [
+            [0, 2, 2, 0.84], [2, 2, 4, 0.82], [4, 2, 6, 0.86], [6, 2, 7, 0.88], [8, 3, 6, 0.84], [11, 1, 4, 0.78], [12, 2, 2, 0.8], [14, 2, 4, 0.82]
+        ], [
+            [0, 4, 7, 0.88], [4, 2, 6, 0.84], [6, 2, 4, 0.8], [8, 2, 2, 0.82], [10, 2, 0, 0.8], [12, 3, 0, 0.84]
+        ]) });
+
+        const ahxChordRoll = roll('ahx_roll_chords', midiChordBars([
+            [[0, 15, [49, 56, 61, 64], 0.78]],
+            [[0, 15, [45, 52, 57, 61], 0.78]],
+            [[0, 15, [42, 49, 54, 57], 0.78]],
+            [[0, 15, [52, 56, 59, 64], 0.78]]
+        ]), 4);
+        alt(ahxChordRoll, 'B', { bars: 4, notes: midiChordBars([
+            [[0, 15, [49, 56, 61, 64], 0.78]],
+            [[0, 15, [42, 49, 54, 57], 0.78]],
+            [[0, 15, [45, 52, 57, 61], 0.78]],
+            [[0, 15, [52, 56, 59, 64], 0.78]]
+        ]) });
+        alt(ahxChordRoll, 'C', { bars: 4, notes: midiChordBars([
+            [[0, 15, [49, 56, 61, 64], 0.78]],
+            [[0, 15, [44, 51, 56, 60], 0.78]],
+            [[0, 15, [45, 52, 57, 61], 0.78]],
+            [[0, 15, [44, 51, 56, 60], 0.78]]
+        ]) });
+        alt(ahxChordRoll, 'D', { bars: 4, notes: midiChordBars([
+            [[0, 15, [45, 52, 57, 61], 0.8]],
+            [[0, 15, [40, 47, 52, 56], 0.8]],
+            [[0, 15, [42, 49, 54, 57], 0.8]],
+            [[0, 15, [44, 51, 56, 60], 0.8]]
+        ]) });
+
+        const ahxArp = arp('ahx_arp', arpNotes(key, [0, 2, 4, 6, 8]), { mode: 'Up-Down', rate: '1/16', octaves: 1, gate: 0.45 });
+        alt(ahxArp, 'B', { notes: arpNotes(key, [0, 2, 4, 7, 9]) });
+        alt(ahxArp, 'C', { notes: arpNotes(key, [0, 3, 4, 6]) });
+        alt(ahxArp, 'D', { notes: arpNotes(key, [0, 2, 5, 7, 9]) });
+
+        const ahxKeys = node('ahx_keys', 'keys', { root: 0, voice: 'TRIAD', gate: 0.4, level: 0.62 });
+        const ahxBreak = brk('ahx_break', [0, 2, 2, 5, 1, 2, 2, 6, 8, 2, 5, 2, 1, 2, 5, 6], { crunch: 0.3, speed: 1, pitch: 0, level: 0.72 });
+        alt(ahxBreak, 'B', { slices: [0, 6, 2, 5, 1, 2, 5, 2, 0, 2, 6, 2, 1, 9, 5, 7] });
+        alt(ahxBreak, 'C', { slices: [0, 2, 2, 5, 1, 2, 2, 6, 0, 2, 2, 5, 1, 2, 7, 6] });
+        alt(ahxBreak, 'D', { slices: [0, 6, 5, 2, 1, 2, 5, 2, 0, 2, 5, 6, 1, 2, 5, 7] });
+
+        const ahxKick = noise('ahx_kick', 'Kick', { tone: 0.3, decay: 0.3, level: 0.64 },
+            [1, 0, 0, 0, 0, 0, 0, 0, 0.88, 0, 0, 0, 0, 0, 0.55, 0]);
+        const ahxHat = noise('ahx_hat', 'Hat', { tone: 0.72, decay: 0.04, level: 0.46 },
+            [0.45, 0, 0.75, 0.3, 0.45, 0, 0.8, 0.3, 0.45, 0, 0.75, 0.3, 0.45, 0, 0.8, 0.35]);
+        const ahxBass = node('ahx_bass', 'bass', { mode: 'Growl', tone: 0.55, det: 0.24, glide: 0.14, cutoff: 0.52, level: 0.68 });
+        const ahxWind = node('ahx_wind', 'wind', { pucker: 0.42, gusts: 0.38, tone: 0.52, pitch: 0, attack: 0.06, release: 0.4, level: 0.44 });
+        const ahxHarmonica = node('ahx_harmonica', 'harmonica', { cup: 0.58, reed: 0.46, level: 0.64 });
+        const ahxSynth = node('ahx_synth', 'synth', {
+            voice: 'POLY', wave: 'SAW', detune: 0.16, cutoff: 0.46, peak: 0.22, opens: 0.34,
+            pitch: 0, glide: 0, attack: 0.05, decay: 0.45, sustain: 0.48, release: 0.4, level: 0.5
+        });
+        const ahxWave = wave('ahx_wave', [12, 15, 14, 12, 9, 6, 4, 3, 4, 6, 9, 11, 13, 14, 12, 10], { table: 11, pitch: 0, level: 0.56 });
+        alt(ahxWave, 'B', { table: tableOf([15, 4, 12, 6, 3, 4, 9, 3, 2, 3, 6, 2, 2, 4, 4, 3]) });
+        alt(ahxWave, 'C', { table: tableOf([13, 15, 4, 6, 10, 8, 2, 3, 5, 2, 2, 2, 3, 1, 2, 2]) });
+        alt(ahxWave, 'D', { table: tableOf([14, 12, 11, 13, 6, 9, 12, 10, 7, 4, 8, 10, 4, 6, 7, 9]) });
+        const ahxSynth2 = node('ahx_synth2', 'synth', {
+            voice: 'POLY', wave: 'SQUARE', detune: 0.1, cutoff: 0.52, peak: 0.24, opens: 0.4,
+            pitch: 0, glide: 0, attack: 0.01, decay: 0.16, sustain: 0.2, release: 0.14, level: 0.46
+        });
+        const ahxFilter = node('ahx_filter', 'filter', { mode: 'LP', cutoff: 0.78, res: 0.16, mix: 0.85 });
+        const ahxFilter2 = node('ahx_filter2', 'filter', { mode: 'LP', cutoff: 0.5, res: 0.26, mix: 0.9 });
+        const ahxDrive = node('ahx_drive', 'drive', { gain: 0.34, tone: 0.62, mix: 0.4 });
+        const ahxDelay = node('ahx_delay', 'delay', { feedback: 0.3, time: 0.28, mix: 0.2 });
+        const ahxDelay2 = node('ahx_delay2', 'delay', { feedback: 0.34, time: 0.22, mix: 0.18 });
+        const ahxReverb = node('ahx_reverb', 'reverb', { length: 0.66, dark: 0.5, mix: 0.26 });
+        const ahxReverb2 = node('ahx_reverb2', 'reverb', { length: 0.72, dark: 0.46, mix: 0.26 });
+        const ahxReverb3 = node('ahx_reverb3', 'reverb', { length: 0.5, dark: 0.5, mix: 0.2 });
+        const ahxBitcrush = node('ahx_bitcrush', 'bitcrush', { bits: 9, rate: 0.55, mix: 0.22 });
+        const ahxEnv = node('ahx_env', 'envelope', { attack: 0.02, decay: 0.28, depth: 0.22 });
+        const ahxEnv2 = node('ahx_env2', 'envelope', { attack: 0.03, decay: 0.3, depth: 0.2 });
+        const ahxLfo = node('ahx_lfo', 'lfo', { rate: 0.35, depth: 0.16, shape: 'SINE' });
+        const ahxLfo2 = node('ahx_lfo2', 'lfo', { rate: 0.5, depth: 0.1, shape: 'TRI' });
+        const ahxRand = node('ahx_rand', 'random', { rate: 2, smooth: 0.5, depth: 0.14 });
+        const ahxRand2 = node('ahx_rand2', 'random', { rate: 1.25, smooth: 0.6, depth: 0.12 });
+
+        list.push(cleanPatch({
+            name: 'Afterglow Heist (Extended)', bpm: 126, swing: 0.08, key,
+            nodes: layout([
+                [ahxSteps, ahxArp, ahxLead, ahxChordRoll, ahxKeys, ahxEnv, ahxEnv2, ahxLfo, ahxLfo2, ahxRand, ahxRand2],
+                [ahxBreak, ahxKick, ahxHat, ahxBass, ahxWind, ahxHarmonica, ahxSynth, ahxWave, ahxSynth2],
+                [ahxFilter, ahxFilter2, ahxBitcrush, ahxDrive, ahxDelay, ahxDelay2, ahxReverb, ahxReverb2, ahxReverb3],
+                [mixer(0, 0, [0.64, 0.66, 0.62, 0.58, 0.5, 0.52, 0.52, 0.5], 0.8)]
+            ]),
+            wires: [
+                W('ahx_break', 'ahx_filter'), M('ahx_filter', 1),
+                W('ahx_steps_bass', 'ahx_bass'), W('ahx_bass', 'ahx_filter2'), M('ahx_filter2', 2),
+                W('ahx_roll_lead', 'ahx_wind'), W('ahx_wind', 'ahx_harmonica'), W('ahx_harmonica', 'ahx_delay'), W('ahx_delay', 'ahx_reverb'), M('ahx_reverb', 3),
+                W('ahx_roll_chords', 'ahx_synth'), W('ahx_synth', 'ahx_drive'), W('ahx_drive', 'ahx_reverb2'), M('ahx_reverb2', 4),
+                W('ahx_arp', 'ahx_wave'), W('ahx_wave', 'ahx_bitcrush'), W('ahx_bitcrush', 'ahx_delay2'), M('ahx_delay2', 5),
+                W('ahx_keys', 'ahx_synth2'), W('ahx_synth2', 'ahx_reverb3'), M('ahx_reverb3', 6),
+                M('ahx_kick', 7), M('ahx_hat', 8),
+                MOD('ahx_env', 'ahx_filter2', 'cutoff'),
+                MOD('ahx_env2', 'ahx_filter', 'cutoff'),
+                MOD('ahx_lfo', 'ahx_synth', 'cutoff'),
+                MOD('ahx_lfo2', 'ahx_delay2', 'feedback'),
+                MOD('ahx_rand', 'ahx_harmonica', 'cup'),
+                MOD('ahx_rand2', 'ahx_synth2', 'cutoff')
+            ],
+            sections: [
+                { name: 'Case', bars: 4, off: ['ahx_break', 'ahx_kick', 'ahx_bass', 'ahx_synth2', 'ahx_hat'], pat: 'A', fill: false, sweep: 'lp-in' },
+                { name: 'Heist', bars: 8, off: [], pat: 'A', fill: false, sweep: 'none' },
+                { name: 'Alarm', bars: 4, off: ['ahx_break', 'ahx_kick', 'ahx_bass', 'ahx_synth2', 'ahx_hat'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Chase', bars: 8, off: [], pat: 'B', fill: true, sweep: 'none' },
+                { name: 'Twist', bars: 8, off: ['ahx_break', 'ahx_kick', 'ahx_hat', 'ahx_bass', 'ahx_synth2'], pat: 'C', fill: false, sweep: 'lp-out' },
+                { name: 'Heist II', bars: 8, off: [], pat: 'D', fill: false, sweep: 'none' },
+                { name: 'Getaway', bars: 4, off: [], pat: 'C', fill: true, sweep: 'none' },
+                { name: 'Glow', bars: 6, off: ['ahx_break', 'ahx_kick', 'ahx_hat', 'ahx_bass'], pat: 'B', fill: false, sweep: 'none' },
+                { name: 'Fade', bars: 4, off: ['ahx_break', 'ahx_kick', 'ahx_hat', 'ahx_bass', 'ahx_synth2'], pat: 'A', fill: false, sweep: 'fade-out' }
             ],
             at: 0, playSong: false
         }));

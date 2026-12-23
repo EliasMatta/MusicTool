@@ -242,7 +242,7 @@ export const BLOCKS = {
         desc: 'A heart beating in time. Wire its pulse into any knob.',
         params: {
             rate: knob(1, 0.25, 4, 0.05),
-            depth: knob(0.6, 0, 1)
+            depth: knob(0.35, 0, 1)
         }
     },
     lfo: {
@@ -250,7 +250,7 @@ export const BLOCKS = {
         desc: 'Slow wave. Measures its phase from its last note if wired.',
         params: {
             rate: knob(2, 0.1, 20, 0.1),
-            depth: knob(0.5, 0, 1),
+            depth: knob(0.25, 0, 1),
             shape: choice('SINE', ['SINE', 'TRI', 'SQUARE', 'SAW'], 'SHAPE')
         }
     },
@@ -260,7 +260,7 @@ export const BLOCKS = {
         params: {
             attack: knob(0.05, 0.01, 2),
             decay: knob(0.4, 0.02, 4),
-            depth: knob(0.7, 0, 1)
+            depth: knob(0.35, 0, 1)
         }
     },
     random: {
@@ -269,7 +269,7 @@ export const BLOCKS = {
         params: {
             rate: knob(2, 0.25, 16, 0.25),
             smooth: knob(0.4, 0, 1),
-            depth: knob(0.5, 0, 1)
+            depth: knob(0.25, 0, 1)
         }
     },
     pitchslide: {
@@ -277,7 +277,7 @@ export const BLOCKS = {
         desc: 'Slides up after each note. Wire into PITCH or CUTOFF.',
         params: {
             time: knob(0.5, 0.05, 4, 0.05),
-            depth: knob(0.5, 0, 1)
+            depth: knob(0.2, 0, 1)
         }
     },
 

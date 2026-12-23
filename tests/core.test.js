@@ -322,7 +322,7 @@ test('arrange: autoNotes plays free-running generators in key', () => {
     const kick = { type: 'noise', params: { mode: 'Kick' } };
     const hits = [];
     for (let s = 0; s < 16; s++) if (autoNotes(kick, s, sec).length) hits.push(s);
-    assert.deepEqual(hits, [0, 8, 10]);
+    assert.deepEqual(hits, [0, 8]);
     const hat = { type: 'noise', params: { mode: 'Hat' } };
     assert.equal([...Array(16).keys()].filter(s => autoNotes(hat, s, sec).length).length, 8);
     const pad = { type: 'pad', params: {} };
@@ -402,10 +402,10 @@ test('arrange: section helpers', () => {
 
 // ------------------------------------------------------------------ patches
 
-test('patches: fifteen starter songs, each already clean and round-trips through cleanPatch', () => {
-    assert.equal(PRESETS.length, 15);
+test('patches: sixteen starter songs, each already clean and round-trips through cleanPatch', () => {
+    assert.equal(PRESETS.length, 16);
     const names = PRESETS.map(p => p.name);
-    assert.equal(new Set(names).size, 15);
+    assert.equal(new Set(names).size, 16);
     for (const preset of PRESETS) {
         const song = clone(preset);
         const cleaned = cleanPatch(clone(preset));
@@ -496,7 +496,7 @@ test('patches: five new songs are distinct, complex and cover new sounds', () =>
 });
 
 test('patches: five Vice City × Justice soundtrack songs run about a minute and cover every block', () => {
-    const suite = PRESETS.slice(10);
+    const suite = PRESETS.slice(10, 15);
     assert.deepEqual(suite.map(p => p.name), ['Vice Horizon', 'Neon Verdict', 'Coastline Heat', 'Velvet Sirens', 'Afterglow Heist']);
     const prefixes = ['vh_', 'nv_', 'cl_', 'vs_', 'ah_'];
     suite.forEach((p, i) => {
@@ -544,6 +544,57 @@ test('patches: five Vice City × Justice soundtrack songs run about a minute and
     // distinct tempos and keys
     assert.equal(new Set(suite.map(p => p.bpm)).size, 5);
     assert.equal(new Set(suite.map(p => Object.values(p.key).join(':'))).size, 5);
+});
+
+test('patches: Afterglow Heist (Extended) is a longer nine-section cut of the heist', () => {
+    const base = PRESETS.find(p => p.name === 'Afterglow Heist');
+    const ext = PRESETS.find(p => p.name === 'Afterglow Heist (Extended)');
+    assert.ok(base && ext, 'missing Afterglow Heist or its extended cut');
+    assert.equal(ext.bpm, base.bpm);
+    assert.deepEqual(ext.key, base.key);
+    assert.equal(ext.swing, base.swing);
+    assert.equal(ext.playSong, false);
+    assert.ok(ext.nodes.every(n => n.id === 'mixer_master' || n.id.startsWith('ahx_')), 'extended id prefix mismatch');
+    const bars = ext.sections.reduce((a, s) => a + s.bars, 0);
+    const baseBars = base.sections.reduce((a, s) => a + s.bars, 0);
+    assert.ok(bars >= baseBars * 1.6, `extended is only ${bars} bars vs ${baseBars} in the original`);
+    assert.ok(ext.nodes.length >= 30 && ext.nodes.length <= 34, `extended has ${ext.nodes.length} nodes`);
+    assert.ok(ext.sections.length >= 8, `extended has ${ext.sections.length} sections`);
+    // keeps the heist band and adds a drive stage on the saw chords
+    const types = ext.nodes.map(n => n.type);
+    for (const t of ['break', 'bass', 'wind', 'harmonica', 'synth', 'wave', 'arp', 'pianoroll', 'keys', 'drive']) {
+        assert.ok(types.includes(t), `extended is missing ${t}`);
+    }
+    assert.equal(types.filter(t => t === 'noise').length, 2, 'kick and hat noise voices');
+    const chans = ext.wires.filter(w => w.to === 'mixer_master').map(w => w.port).sort();
+    assert.deepEqual(chans, ['ch1', 'ch2', 'ch3', 'ch4', 'ch5', 'ch6', 'ch7', 'ch8'], 'extended mixer channels');
+    // every pattern letter drives at least one section, and the full-band D section is the climax
+    const pats = new Set(ext.sections.map(s => s.pat));
+    for (const pat of ['A', 'B', 'C', 'D']) assert.ok(pats.has(pat), `extended never plays pattern ${pat}`);
+    assert.ok(ext.sections.some(s => s.pat === 'D' && s.off.length === 0 && !s.fill), 'needs a full-band pattern-D section');
+    assert.ok(ext.sections.some(s => s.fill), 'extended needs a fill');
+    assert.equal(ext.sections[0].sweep, 'lp-in');
+    assert.equal(ext.sections[ext.sections.length - 1].sweep, 'fade-out');
+    assert.ok(ext.sections.some(s => s.sweep === 'lp-out'), 'extended needs an lp-out sweep');
+    // alternate patterns reach the lead, chords, arp and wave tables
+    assert.deepEqual(ext.sections.map(s => s.name), ['Case', 'Heist', 'Alarm', 'Chase', 'Twist', 'Heist II', 'Getaway', 'Glow', 'Fade']);
+    const altTypes = ext.nodes.filter(n => n.alt && Object.keys(n.alt).length).map(n => n.type);
+    for (const t of ['steps', 'pianoroll', 'break', 'wave', 'arp']) assert.ok(altTypes.includes(t), `no alternate ${t} pattern`);
+    const lead = ext.nodes.find(n => n.id === 'ahx_roll_lead');
+    const chords = ext.nodes.find(n => n.id === 'ahx_roll_chords');
+    const arp = ext.nodes.find(n => n.id === 'ahx_arp');
+    const wav = ext.nodes.find(n => n.id === 'ahx_wave');
+    assert.ok(lead.alt.D && lead.alt.D.notes.length > 0, 'lead needs a D variation');
+    assert.ok(chords.alt.C && chords.alt.D, 'chords need C and D progressions');
+    assert.ok(arp.alt.D && arp.alt.D.notes.length > 0, 'arp needs a D variation');
+    assert.ok(wav.alt.B && wav.alt.C && wav.alt.D, 'wave needs B/C/D tables');
+    // no two blocks overlap on the canvas
+    for (let a = 0; a < ext.nodes.length; a++) for (let b = a + 1; b < ext.nodes.length; b++) {
+        const A = ext.nodes[a], B = ext.nodes[b];
+        const [aw, ah] = blockSize(A.type), [bw, bh] = blockSize(B.type);
+        const hit = A.x < B.x + bw && B.x < A.x + aw && A.y < B.y + bh && B.y < A.y + ah;
+        assert.ok(!hit, `${A.id} overlaps ${B.id}`);
+    }
 });
 
 test('patches: preset 1 Jungle Anthem arrangement and air wiring', () => {

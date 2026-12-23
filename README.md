@@ -96,7 +96,7 @@ npm test
     generator, so delay and reverb tails ring on.
 - **Transport & top bar** — PLAY / STOP, TEMPO, SWING, KEY (root + scale),
   SONG name, 7-seg active-time clock with BAR readout, STANDBY / LIMIT lamps.
-  STARTER loads one of the fifteen starter songs (the button always shows the
+  STARTER loads one of the sixteen starter songs (the button always shows the
   current song's name), UNDO / REDO step through history, OPEN loads `songs/`
   or a local `.json`, SAVE writes to `songs/` or downloads, EXPORT renders a
   16-bit stereo WAV. MIDI, REC and GLOW are remembered between visits.
@@ -121,17 +121,30 @@ npm test
 | 8 | Clockwork Bazaar | 148 | G harmonic minor | Mechanical zap / crush percussion, pulse lead through delay, FM bass steps, six sections with fills and sweeps. |
 | 9 | Dub Sirens | 76 | C chromatic | Dub sub-bass, off-beat chords through delay + reverb, roll → Wind → Harmonica, siren and crackle noise in six sections. |
 | 10 | Pocket Galaxy | 118 | A major | Bright space chiptune: roll → Wind → Kazoo → bitcrush → delay, growl bass steps, synth, snare through drive, six sections. |
-| 11 | Vice Horizon | 100 | F# minor | Vice City sunset cruise × Justice: butter bass, flute lead, sweeping noise pads, pumped drive chains and filters, 27 blocks over five sections (~1:02). |
-| 12 | Neon Verdict | 118 | G phrygian | Neon-lit chase with kazoo hook, break-driven drums, sidechained butter pad and filter sweeps, 28 blocks over six sections (~1:01). |
-| 13 | Coastline Heat | 120 | A dorian | Coastal drive with keys stabs, harmonica lead, breakbeats, acid steps and pumping filters, 29 blocks over six sections (1:00). |
-| 14 | Velvet Sirens | 96 | G# minor | Slow-burn sirens: chord stabs, lush pad and drawbar organ-like waves, siren noise, tape-echo arps, 27 blocks over five sections (1:00). |
-| 15 | Afterglow Heist | 126 | C# harmonic | Dawn heist finale with random-modulated pitch-slide leads, brassy synths, driving drums and filter sweeps, 30 blocks over six sections (~1:01). |
+| 11 | Vice Horizon | 100 | F# minor | Vice City night drive × Justice: four-on-the-floor kick, FM bass breathing with a Heart, warm SAW chords, pitch-sliding lead, glassy arps and wind sighs, 27 blocks over five sections (~0:58). |
+| 12 | Neon Verdict | 118 | G phrygian | Tense neon chase: broken kick, acid bass through butter, chip pulse lead, dark SAW chords, phrygian wave arp and a filtered wind drone, 26 blocks over six sections (~0:57). |
+| 13 | Coastline Heat | 120 | A dorian | Breezy coastal house: four-on-the-floor kick, claps, hats and shaker metal, square bass through filter + drive, offbeat chord stabs, Wind → Kazoo hook and bright wave arp, 27 blocks over six sections (1:00). |
+| 14 | Velvet Sirens | 96 | G# minor | Slow-burn noir: three piano rolls, TRI keys, sub bass, CHOIR pad, chord stabs, Wind → Flute lead, siren and crackle noise, tape-echo arps, 26 blocks over six sections (1:00). |
+| 15 | Afterglow Heist | 126 | C# harmonic | Cinematic heist: chopped break through filter, growling bass, Wind → Harmonica lead, saw string chords, tense wave arp, square keys and a quiet reinforced kick/hat, 28 blocks over six sections (~0:57). |
+| 16 | Afterglow Heist (Extended) | 126 | C# harmonic | The long cut of Afterglow Heist: nine sections (Case → Heist → Alarm → Chase → Twist → Heist II → Getaway → Glow → Fade), new pattern-D lead, chord lift, arp and growl bass, new wave-table timbres and a driven saw-chord stack, 29 blocks (~1:43). |
 
 Every starter song round-trips through `cleanPatch` unchanged and each uses
-its own arrangement, patterns B–D, fills and sweeps. Songs 6–15 are long-form
-multi-section pieces; 11–15 were built as a Vice City × Justice soundtrack
+its own arrangement, patterns B–D, fills and sweeps. Songs 6–16 are long-form
+multi-section pieces. 11–15 were built as a Vice City × Justice soundtrack
 set — each uses all eight mixer channels, a different combination of blocks
 (together covering every block type in the studio) and runs about a minute.
+16 is the extended version of 15: same key, tempo and band, nearly twice as
+long, with new sections and variations.
+
+### Mix and sound
+
+Presets are mixed like a small band: each section carries only a few active
+parts, rests are written in, and patterns stay in key. Voices are gain-staged
+linearly into channel faders and the master, then caught by a transparent
+safety limiter, so levels sit around −16 to −22 dB RMS with headroom instead of
+slamming the output. Only generators with a path to the mixer are scheduled;
+reverb, delay, drive, butter, filter and bitcrush use restrained defaults;
+modulators can be wired to knobs or effects and the engine updates them live.
 
 ## Keyboard shortcuts
 
@@ -152,7 +165,7 @@ set — each uses all eight mixer channels, a different combination of blocks
 | --- | --- |
 | `index.html`, `style.css` | App shell and VFD styling (glow, scanlines, bloom). |
 | `js/blocks.js` | Block definitions, scales, sounds, cable rules, `cleanPatch`. |
-| `js/patches.js` | The fifteen starter songs. |
+| `js/patches.js` | The sixteen starter songs. |
 | `js/arrange.js` | Pattern resolution, note generation, parts grid. |
 | `js/engine.js` | Web Audio synth graph, voices, sequencer, live player, offline WAV render. |
 | `js/audio.js` | Live audio service wrapper (play/stop/preview, UI state, meters). |

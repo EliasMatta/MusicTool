@@ -75,8 +75,6 @@ export function noteEventsAt(song, node, pat, step16, sec) {
         }
         case 'arp': {
             const rate = p.rate || '1/16';
-            const div = rate === '1/8' ? 2 : rate === '1/32' ? 0.5 : 1;
-            if (div === 2 && step16 % 2 !== 0) break;
             const notes = (data.notes && data.notes.length ? data.notes : [degreeToMidi(key.root, key.scale, 0, 0)]).slice().sort((a, b) => a - b);
             const octs = Math.max(1, Math.min(3, Math.round(p.octaves || 1)));
             let pool = [];
@@ -88,15 +86,32 @@ export function noteEventsAt(song, node, pat, step16, sec) {
                 seq = pool.concat(pool.slice(1, -1).reverse());
                 if (seq.length === 0) seq = pool;
             }
-            const tick = Math.floor(step16 / (div === 0.5 ? 1 : div));
-            if (mode === 'Random') {
-                const rnd = seedRandom(tick * 7919 + (node.id.length * 31));
-                const idx = Math.floor(rnd() * pool.length);
-                out.push({ midi: pool[idx], vel: 0.8, len: 0.8, slide: false });
-            } else if (seq.length) {
-                const idx = ((tick % seq.length) + seq.length) % seq.length;
-                out.push({ midi: seq[idx], vel: tick % 4 === 0 ? 0.9 : 0.72, len: Math.max(0.3, (p.gate ?? 0.7) * (div === 0.5 ? 0.5 : div)), slide: false });
-                if (div === 0.5) out.push({ midi: seq[(idx + 1) % seq.length] + 12, vel: 0.55, len: 0.45, slide: false });
+            const gate = p.gate ?? 0.7;
+            const play = (tick, offset, lenScale, velMul) => {
+                let midi;
+                if (mode === 'Random') {
+                    const rnd = seedRandom(tick * 7919 + (node.id.length * 31) + Math.round(offset * 2) * 131);
+                    midi = pool[Math.floor(rnd() * pool.length)];
+                } else if (seq.length) {
+                    midi = seq[((tick % seq.length) + seq.length) % seq.length];
+                }
+                if (midi == null) return;
+                out.push({
+                    midi,
+                    vel: (tick % 4 === 0 ? 0.9 : 0.72) * velMul,
+                    len: Math.max(0.2, gate * lenScale),
+                    slide: false,
+                    offset
+                });
+            };
+            if (rate === '1/32') {
+                // two notes per sixteenth, the second one halfway through the step
+                play(step16 * 2, 0, 0.46, 1);
+                play(step16 * 2 + 1, 0.5, 0.46, 0.85);
+            } else if (rate === '1/8') {
+                if (step16 % 2 === 0) play(Math.floor(step16 / 2), 0, 1.7, 1);
+            } else {
+                play(step16, 0, 1, 1);
             }
             break;
         }
@@ -133,9 +148,16 @@ export function autoNotes(gen, step16, sec) {
     const key = sec?._key || { root: 0, scale: 'major' };
     if (type === 'noise') {
         const mode = p.mode || 'Kick';
+        // optional per-block 16-step velocity pattern (0 = rest)
+        const pat = gen.data && Array.isArray(gen.data.pattern) ? gen.data.pattern : null;
+        if (pat) {
+            const v = Number(pat[m]);
+            if (!(v > 0)) return [];
+            return [{ midi: 60, vel: Math.min(1, Math.max(0.05, v)), len: 0.5, slide: false }];
+        }
         const hits = {
-            Kick: [0, 8, 10], Snare: [4, 12], Clap: [4, 12], Hat: [0, 2, 4, 6, 8, 10, 12, 14],
-            Metal: [0, 3, 6, 10, 12], Hiss: [0, 8], Rumble: [0], Zap: [6, 14], Siren: [0], Wind: [0], Crackle: [2, 5, 8, 11, 14]
+            Kick: [0, 8], Snare: [4, 12], Clap: [4, 12], Hat: [0, 2, 4, 6, 8, 10, 12, 14],
+            Metal: [0, 6, 10], Hiss: [0, 8], Rumble: [0], Zap: [6, 14], Siren: [0], Wind: [0], Crackle: [2, 5, 8, 11, 14]
         }[mode] || [4, 12];
         if (hits.includes(m)) {
             const acc = mode === 'Hat' ? (m % 4 === 0 ? 0.9 : 0.55) : (m === 0 || m === 4 ? 1 : 0.82);
@@ -145,6 +167,7 @@ export function autoNotes(gen, step16, sec) {
     }
     if (type === 'break') {
         // the break plays its slices on every 16th, swing comes from the tempo
+        // (slice is the step index; the voice reads the active pattern's slice for it)
         return [{ midi: 60, vel: m % 4 === 0 ? 1 : 0.8, len: 0.5, slide: false, slice: m }];
     }
     if (type === 'wind') {
@@ -158,11 +181,11 @@ export function autoNotes(gen, step16, sec) {
         return [];
     }
     if (type === 'flute' || type === 'kazoo' || type === 'harmonica') {
-        // blown instruments without note cables breathe their own motif each bar
-        if (m % 2 === 0) {
-            const motif = [0, 2, 4, 2, 5, 4, 2, 0];
-            const deg = motif[(m / 2) % motif.length];
-            return [{ midi: degreeToMidi(key.root, key.scale, deg, 0) + (p.pitch || 0), vel: 0.78, len: 2, slide: false }];
+        // blown instruments without note cables breathe their own gentle motif each bar
+        if (m % 4 === 0) {
+            const motif = [0, 4, 2, 5];
+            const deg = motif[(m / 4) % motif.length];
+            return [{ midi: degreeToMidi(key.root, key.scale, deg, 0) + (p.pitch || 0), vel: 0.75, len: 3, slide: false }];
         }
         return [];
     }

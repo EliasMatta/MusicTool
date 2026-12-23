@@ -2,7 +2,7 @@
 // One engine builds the sound for live playback and for WAV export.
 
 import { BLOCKS, clamp, cleanPatch, isFiniteNum } from './blocks.js';
-import { genNotesAt, noteEventsAt, autoNotes, upstreamNoteSources } from './arrange.js';
+import { genNotesAt, noteEventsAt, autoNotes, upstreamNoteSources, patternOf } from './arrange.js';
 
 const TAU = Math.PI * 2;
 const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
@@ -113,11 +113,12 @@ export class SynthGraph {
             this.masterAnalyser.fftSize = 1024;
         }
         this.limiter = ctx.createDynamicsCompressor();
-        this.limiter.threshold.value = -3;
-        this.limiter.knee.value = 0;
-        this.limiter.ratio.value = 20;
-        this.limiter.attack.value = 0.002;
-        this.limiter.release.value = 0.09;
+        // Safety catch only: the mix should sit comfortably below this.
+        this.limiter.threshold.value = -1.5;
+        this.limiter.knee.value = 2;
+        this.limiter.ratio.value = 12;
+        this.limiter.attack.value = 0.004;
+        this.limiter.release.value = 0.12;
         this.outGain = ctx.createGain();
         this.killGain = ctx.createGain();
         this.sum.connect(this.masterFilter);
@@ -200,7 +201,7 @@ export class SynthGraph {
             } else if (node.type === 'heart') {
                 // the heart beats on its own, mixed quietly under everything
                 const g = ctx.createGain();
-                g.gain.value = 0.75;
+                g.gain.value = 0.42;
                 g.connect(this.sum);
                 this.buses.set(node.id, { kind: 'gen', out: g, voiceTarget: g, nodes: [g] });
             } else if (node.type === 'out') {
@@ -222,6 +223,29 @@ export class SynthGraph {
             }
         }
 
+        // Which generators actually reach the mixer? Unwired blocks stay silent.
+        this.audibleGens = new Set();
+        const mixerNode = patch.nodes.find(n => n.type === 'out');
+        if (mixerNode) {
+            const outs = new Map();
+            for (const w of patch.wires) {
+                if (w.port && w.port.startsWith('p:')) continue;
+                if (!outs.has(w.from)) outs.set(w.from, []);
+                outs.get(w.from).push(w.to);
+            }
+            for (const node of patch.nodes) {
+                if (BLOCKS[node.type]?.category !== 'generator') continue;
+                const seen = new Set([node.id]), stack = [node.id];
+                let ok = false;
+                while (stack.length) {
+                    const cur = stack.pop();
+                    if (cur === mixerNode.id) { ok = true; break; }
+                    for (const nxt of outs.get(cur) || []) if (!seen.has(nxt)) { seen.add(nxt); stack.push(nxt); }
+                }
+                if (ok) this.audibleGens.add(node.id);
+            }
+        }
+
         this.updateFxParams(true);
         this.updateMix();
     }
@@ -231,10 +255,13 @@ export class SynthGraph {
         const g = ctx.createGain();
         const bus = { kind: 'gen', out: g, voiceTarget: g, nodes: [g] };
         if (node.type === 'break') {
+            // Keep the shaper input attenuated so the crunch saturates the peaks
+            // instead of turning the whole break into a loud square wave.
             const pre = ctx.createGain();
+            pre.gain.value = 0.62;
             const shaper = ctx.createWaveShaper();
             const crunch = clamp(node.params?.crunch ?? 0.3, 0, 1);
-            shaper.curve = tanhCurve(1.2 + crunch * 4.5);
+            shaper.curve = tanhCurve(0.9 + crunch * 1.8);
             pre.connect(shaper);
             shaper.connect(g);
             bus.voiceTarget = pre;
@@ -251,27 +278,29 @@ export class SynthGraph {
         const nodes = [inp, out, wet];
         let a, b, shaper;
         if (node.type === 'flute') {
-            a = ctx.createBiquadFilter(); a.type = 'lowpass'; a.frequency.value = 2400; a.Q.value = 0.7;
-            b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = 1100; b.Q.value = 1.4;
+            a = ctx.createBiquadFilter(); a.type = 'lowpass'; a.frequency.value = 2800; a.Q.value = 0.6;
+            b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = 1150; b.Q.value = 0.8;
             inp.connect(a); a.connect(b); b.connect(wet); wet.connect(out);
             nodes.push(a, b);
+            wet.gain.value = 1.5;
             this.buses.set(node.id + ':aux', { freqBand: b, freqLow: a });
         } else if (node.type === 'kazoo') {
-            shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(4.5);
-            b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = 1300; b.Q.value = 1.1;
+            shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.4);
+            b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = 1200; b.Q.value = 0.7;
             inp.connect(shaper); shaper.connect(b); b.connect(wet); wet.connect(out);
             nodes.push(shaper, b);
+            wet.gain.value = 1.35;
             this.buses.set(node.id + ':aux', { freqBand: b });
         } else {
-            a = ctx.createBiquadFilter(); a.type = 'highpass'; a.frequency.value = 260; a.Q.value = 0.7;
-            shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(3.2);
-            b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = 950; b.Q.value = 1.5;
+            a = ctx.createBiquadFilter(); a.type = 'highpass'; a.frequency.value = 240; a.Q.value = 0.7;
+            shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.25);
+            b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = 900; b.Q.value = 0.9;
             inp.connect(a); a.connect(shaper); shaper.connect(b); b.connect(wet); wet.connect(out);
             nodes.push(a, shaper, b);
+            wet.gain.value = 0.95;
             this.buses.set(node.id + ':aux', { freqBand: b, freqLow: a });
         }
-        wet.gain.value = 0.9;
-        return { kind: 'inst', inp, out, voiceTarget: out, wet, nodes };
+        return { kind: 'inst', inp, out, voiceTarget: inp, wet, nodes };
     }
 
     makeImpulse(seconds) {
@@ -294,26 +323,26 @@ export class SynthGraph {
         const ctx = this.ctx;
         const inp = ctx.createGain(); inp.gain.value = 1;
         const out = ctx.createGain(); out.gain.value = 1;
-        const dry = ctx.createGain(); dry.gain.value = 0.7;
+        const dry = ctx.createGain(); dry.gain.value = 1;
         inp.connect(dry); dry.connect(out);
         const bus = { kind: 'fx', type: node.type, inp, out, dry, nodes: [inp, out, dry], fx: {}, id: node.id };
 
         if (node.type === 'butter') {
-            const low = ctx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 170; low.gain.value = 6;
-            const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(2.4);
+            const low = ctx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 160; low.gain.value = 2.5;
+            const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.6);
             const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 6200; lp.Q.value = 0.6;
-            const wet = ctx.createGain(); wet.gain.value = 0.6;
+            const wet = ctx.createGain(); wet.gain.value = 0.3;
             inp.connect(low); low.connect(shaper); shaper.connect(lp); lp.connect(wet); wet.connect(out);
             Object.assign(bus.fx, { low, shaper, lp, wet });
             bus.nodes.push(low, shaper, lp, wet);
         } else if (node.type === 'delay') {
             const dA = ctx.createDelay(2.0); dA.delayTime.value = 0.3;
             const dB = ctx.createDelay(2.0); dB.delayTime.value = 0.2;
-            const panA = ctx.createStereoPanner(); panA.pan.value = -0.55;
-            const panB = ctx.createStereoPanner(); panB.pan.value = 0.55;
-            const fb = ctx.createGain(); fb.gain.value = 0.4;
-            const wetA = ctx.createGain(); wetA.gain.value = 0.8;
-            const wetB = ctx.createGain(); wetB.gain.value = 0.8;
+            const panA = ctx.createStereoPanner(); panA.pan.value = -0.45;
+            const panB = ctx.createStereoPanner(); panB.pan.value = 0.45;
+            const fb = ctx.createGain(); fb.gain.value = 0.25;
+            const wetA = ctx.createGain(); wetA.gain.value = 0.2;
+            const wetB = ctx.createGain(); wetB.gain.value = 0.15;
             inp.connect(dA);
             dA.connect(panA); panA.connect(wetA); wetA.connect(out);
             dA.connect(dB); dB.connect(panB); panB.connect(wetB); wetB.connect(out);
@@ -322,13 +351,13 @@ export class SynthGraph {
             bus.nodes.push(dA, dB, panA, panB, fb, wetA, wetB);
         } else if (node.type === 'reverb') {
             const conv = ctx.createConvolver();
-            const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 8000; lp.Q.value = 0.5;
-            const wet = ctx.createGain(); wet.gain.value = 0.35;
+            const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 6000; lp.Q.value = 0.5;
+            const wet = ctx.createGain(); wet.gain.value = 0.25;
             inp.connect(conv); conv.connect(lp); lp.connect(wet); wet.connect(out);
             Object.assign(bus.fx, { conv, lp, wet, irLen: -1 });
             bus.nodes.push(conv, lp, wet);
         } else if (node.type === 'filter') {
-            const bq = ctx.createBiquadFilter(); bq.type = 'lowpass'; bq.frequency.value = 2000; bq.Q.value = 3;
+            const bq = ctx.createBiquadFilter(); bq.type = 'lowpass'; bq.frequency.value = 3200; bq.Q.value = 1.5;
             const wet = ctx.createGain(); wet.gain.value = 1;
             inp.connect(bq); bq.connect(wet); wet.connect(out);
             Object.assign(bus.fx, { bq, wet });
@@ -336,15 +365,15 @@ export class SynthGraph {
         } else if (node.type === 'bitcrush') {
             const shaper = ctx.createWaveShaper(); shaper.curve = quantCurve(6);
             const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 6000; lp.Q.value = 0.5;
-            const wet = ctx.createGain(); wet.gain.value = 0.7;
+            const wet = ctx.createGain(); wet.gain.value = 0.45;
             inp.connect(shaper); shaper.connect(lp); lp.connect(wet); wet.connect(out);
             Object.assign(bus.fx, { shaper, lp, wet });
             bus.nodes.push(shaper, lp, wet);
         } else if (node.type === 'drive') {
-            const pre = ctx.createGain(); pre.gain.value = 4;
-            const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(3);
+            const pre = ctx.createGain(); pre.gain.value = 1.4;
+            const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(2);
             const tone = ctx.createBiquadFilter(); tone.type = 'lowpass'; tone.frequency.value = 5200; tone.Q.value = 0.6;
-            const wet = ctx.createGain(); wet.gain.value = 0.7;
+            const wet = ctx.createGain(); wet.gain.value = 0.3;
             inp.connect(pre); pre.connect(shaper); shaper.connect(tone); tone.connect(wet); wet.connect(out);
             Object.assign(bus.fx, { pre, shaper, tone, wet });
             bus.nodes.push(pre, shaper, tone, wet);
@@ -352,58 +381,61 @@ export class SynthGraph {
         return bus;
     }
 
-    updateFxParams(force = false) {
-        const now = this.ctx.currentTime;
+    updateFxParams(force = false, atTime = null, onlyIds = null) {
+        const now = atTime ?? this.ctx.currentTime;
         for (const bus of this.fxList) {
+            if (onlyIds && !onlyIds.has(bus.id)) continue;
             const node = this.patch.nodes.find(n => n.id === bus.id);
             if (!node) continue;
             const P = (name, d) => {
-                const v = node.params?.[name];
+                const def = BLOCKS[node.type]?.params?.[name];
+                if (!def) return d;
+                const v = this.param(node, name);
                 return isFiniteNum(v) ? v : d;
             };
             const fx = bus.fx;
             const set = (param, v) => {
-                try { param.cancelScheduledValues(now); param.setTargetAtTime(v, now, 0.015); } catch (e) { param.value = v; }
+                try { param.cancelScheduledValues(now); param.setTargetAtTime(v, now, 0.018); } catch (e) { param.value = v; }
             };
             switch (bus.type) {
                 case 'butter': {
                     const fat = P('fat', 0.6), mix = P('mix', 0.7), level = P('level', 0.8);
-                    set(fx.low.gain, 1 + fat * 11);
-                    fx.shaper.curve = tanhCurve(1.2 + fat * 3.8);
-                    set(fx.lp.frequency, 2400 + fat * 5200);
-                    set(fx.wet.gain, 0.25 + mix * 1.0);
-                    set(bus.dry.gain, 1 - mix * 0.45);
-                    set(bus.out.gain, Math.max(0.0001, level * level * 1.15));
+                    set(fx.low.gain, fat * 4.5);
+                    fx.shaper.curve = tanhCurve(1.1 + fat * 1.3);
+                    set(fx.lp.frequency, 2800 + fat * 4800);
+                    set(fx.wet.gain, mix * 0.55 / (1 + fat * 0.9));
+                    set(bus.dry.gain, 1 - mix * 0.30);
+                    set(bus.out.gain, 0.35 + level * 0.8);
                     break;
                 }
                 case 'delay': {
-                    const fb = clamp(P('feedback', 0.4), 0, 0.94), time = clamp(P('time', 0.3), 0.03, 1.2), mix = clamp(P('mix', 0.3), 0, 1);
+                    const fb = clamp(P('feedback', 0.4), 0, 0.92), time = clamp(P('time', 0.3), 0.03, 0.7), mix = clamp(P('mix', 0.3), 0, 1);
                     set(fx.dA.delayTime, time);
-                    set(fx.dB.delayTime, time * 0.72);
-                    set(fx.fb.gain, fb);
-                    set(fx.wetA.gain, mix);
-                    set(fx.wetB.gain, mix * 0.85);
-                    set(bus.dry.gain, 1 - mix * 0.3);
+                    set(fx.dB.delayTime, time * 0.68);
+                    set(fx.fb.gain, fb * 0.6);
+                    set(fx.wetA.gain, mix * 0.55);
+                    set(fx.wetB.gain, mix * 0.40);
+                    set(bus.dry.gain, 1 - mix * 0.25);
                     break;
                 }
                 case 'reverb': {
-                    const len = clamp(P('length', 0.6), 0.1, 1), dark = clamp(P('dark', 0.5), 0, 1), mix = clamp(P('mix', 0.35), 0, 1);
-                    const seconds = 0.45 + len * 3.4;
+                    const len = Math.round(clamp(P('length', 0.6), 0.1, 1) * 20) / 20, dark = clamp(P('dark', 0.5), 0, 1), mix = clamp(P('mix', 0.35), 0, 1);
+                    const seconds = 0.4 + len * 2.8;
                     if (fx.irLen !== len) {
                         fx.conv.buffer = this.makeImpulse(seconds);
                         fx.irLen = len;
                     }
-                    set(fx.lp.frequency, 20000 - dark * 18500);
-                    set(fx.wet.gain, 0.2 + mix * 0.95);
-                    set(bus.dry.gain, 1 - mix * 0.35);
+                    set(fx.lp.frequency, 20000 - dark * 17000);
+                    set(fx.wet.gain, mix * 0.65);
+                    set(bus.dry.gain, 1 - mix * 0.20);
                     break;
                 }
                 case 'filter': {
                     const mode = node.params?.mode || 'LP';
                     fx.bq.type = mode === 'HP' ? 'highpass' : mode === 'BP' ? 'bandpass' : 'lowpass';
                     const cutoff = clamp(P('cutoff', 0.6), 0, 1), res = clamp(P('res', 0.3), 0, 1), mix = clamp(P('mix', 1), 0, 1);
-                    set(fx.bq.frequency, 40 * Math.pow(2, cutoff * 8.4));
-                    set(fx.bq.Q, 0.6 + res * 18);
+                    set(fx.bq.frequency, 55 * Math.pow(2, cutoff * 7.9));
+                    set(fx.bq.Q, 0.7 + res * 4.2);
                     set(fx.wet.gain, mix);
                     set(bus.dry.gain, 1 - mix);
                     break;
@@ -411,19 +443,18 @@ export class SynthGraph {
                 case 'bitcrush': {
                     const bits = Math.round(clamp(P('bits', 6), 1, 12)), rate = clamp(P('rate', 0.5), 0.05, 1), mix = clamp(P('mix', 0.7), 0, 1);
                     fx.shaper.curve = quantCurve(bits);
-                    set(fx.lp.frequency, 500 + rate * 11500);
-                    set(fx.wet.gain, mix);
-                    set(bus.dry.gain, 1 - mix * 0.8);
+                    set(fx.lp.frequency, 1000 + rate * 9500);
+                    set(fx.wet.gain, mix * 0.7);
+                    set(bus.dry.gain, 1 - mix * 0.55);
                     break;
                 }
                 case 'drive': {
                     const gain = clamp(P('gain', 0.5), 0, 1), tone = clamp(P('tone', 0.6), 0, 1), mix = clamp(P('mix', 0.8), 0, 1);
-                    const drive = 1 + gain * 16;
-                    set(fx.pre.gain, drive);
-                    fx.shaper.curve = tanhCurve(1.5 + gain * 4.5);
-                    set(fx.tone.frequency, 420 + tone * 8800);
-                    set(fx.wet.gain, mix * 0.85 / Math.sqrt(1 + gain * 2.5));
-                    set(bus.dry.gain, 1 - mix * 0.92);
+                    set(fx.pre.gain, 0.65 + gain * 2.2);
+                    fx.shaper.curve = tanhCurve(1.1 + gain * 2.4);
+                    set(fx.tone.frequency, 550 + tone * 8500);
+                    set(fx.wet.gain, mix * 0.42 / (1 + gain * 0.4));
+                    set(bus.dry.gain, 1 - mix * 0.55);
                     break;
                 }
             }
@@ -442,13 +473,13 @@ export class SynthGraph {
             if (!g) return;
             const on = c.approved && !c.mute && (!anySolo || c.solo);
             const lvl = isFiniteNum(c.level) ? c.level : 0.78;
-            const target = on ? lvl * lvl * 1.05 : 0;
+            const target = on ? lvl * 1.15 : 0;
             try { g.gain.cancelScheduledValues(now); g.gain.setTargetAtTime(target, now, 0.015); } catch (e) { g.gain.value = target; }
         });
         try {
             this.masterGain.gain.cancelScheduledValues(now);
-            this.masterGain.gain.setTargetAtTime(master * master * 1.25 * 0.85, now, 0.015);
-        } catch (e) { this.masterGain.gain.value = master * master * 1.25 * 0.85; }
+            this.masterGain.gain.setTargetAtTime(master * 0.85, now, 0.015);
+        } catch (e) { this.masterGain.gain.value = master * 0.85; }
     }
 
     fadeOut() {
@@ -504,10 +535,10 @@ export class SynthGraph {
             for (let i = 0; i < arr.length; i++) { sum += arr[i] * arr[i]; peak = Math.max(peak, Math.abs(arr[i])); }
             return { rms: Math.sqrt(sum / arr.length), peak };
         };
-        const channels = this.channelAnalysers.map(an => clamp(rms(an).rms * 3.2, 0, 1));
+        const channels = this.channelAnalysers.map(an => clamp(rms(an).rms * 4.0, 0, 1));
         const m = rms(this.masterAnalyser);
         const red = typeof this.limiter.reduction === 'number' ? this.limiter.reduction : 0;
-        return { channels, master: clamp(m.rms * 2.6, 0, 1), limit: red < -1.0 || m.peak > 0.97 };
+        return { channels, master: clamp(m.rms * 4.2, 0, 1), limit: red < -1.5 || m.peak > 0.97 };
     }
 
     // -------------------------------------------------------------- oscillators / helpers
@@ -552,7 +583,8 @@ export class SynthGraph {
     tableWave(type, offset) {
         const ctx = this.ctx;
         const node = this.patch.nodes.find(n => n.id === this._curNodeId);
-        const table = (node?.data?.table && node.data.table.length === 32) ? node.data.table : new Array(32).fill(8);
+        const data = node ? (patternOf(node, this.curPat) || node.data) : null;
+        const table = (data?.table && data.table.length === 32) ? data.table : new Array(32).fill(8);
         const key = offset + '|' + table.join(',');
         if (this.tableWaves.has(key)) return this.tableWaves.get(key);
         const n = 20;
@@ -628,11 +660,11 @@ export class SynthGraph {
         const ctx = this.ctx;
         const stop = t + decayT + 0.12;
         const n = this.noise(t, stop);
-        const bp = this.filter('bandpass', 1400 + tone * 1500, 0.8);
+        const bp = this.filter('bandpass', 1600 + tone * 1600, 0.8);
         const hp = this.filter('highpass', 500, 0.7);
         const ng = ctx.createGain();
         ng.gain.setValueAtTime(0.0001, t);
-        ng.gain.linearRampToValueAtTime(amp * 0.6, t + 0.003);
+        ng.gain.linearRampToValueAtTime(amp * 1.0, t + 0.003);
         ng.gain.exponentialRampToValueAtTime(0.0001, t + decayT);
         n.connect(hp); hp.connect(bp); bp.connect(ng); ng.connect(out);
         const o = ctx.createOscillator(); o.type = 'triangle';
@@ -640,7 +672,7 @@ export class SynthGraph {
         o.frequency.exponentialRampToValueAtTime(140, t + 0.08);
         const og = ctx.createGain();
         og.gain.setValueAtTime(0.0001, t);
-        og.gain.linearRampToValueAtTime(amp * 0.42, t + 0.003);
+        og.gain.linearRampToValueAtTime(amp * 0.5, t + 0.003);
         og.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
         o.connect(og); og.connect(out); o.start(t); o.stop(t + 0.14);
     }
@@ -648,17 +680,17 @@ export class SynthGraph {
     dHat(out, t, amp, open = false) {
         const dec = open ? 0.26 : 0.045;
         const n = this.noise(t, t + dec + 0.05);
-        const hp = this.filter('highpass', 7200, 0.8);
+        const hp = this.filter('highpass', 6800, 0.8);
         const g = this.ctx.createGain();
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(amp * 0.32, t + 0.002);
+        g.gain.linearRampToValueAtTime(amp * 4.2, t + 0.002);
         g.gain.exponentialRampToValueAtTime(0.0001, t + dec);
         n.connect(hp); hp.connect(g); g.connect(out);
         // metallic ring: two square oscillators
         for (const f of [8420, 9310]) {
             const o = this.osc('square', f, t, t + dec + 0.03);
             const og = this.gain(0);
-            og.gain.setValueAtTime(amp * 0.035, t);
+            og.gain.setValueAtTime(amp * 0.32, t);
             og.gain.exponentialRampToValueAtTime(0.0001, t + dec * 0.8);
             o.connect(og); og.connect(out);
         }
@@ -666,7 +698,7 @@ export class SynthGraph {
 
     dClap(out, t, amp, tone = 0.6) {
         const ctx = this.ctx;
-        const bp = this.filter('bandpass', 900 + tone * 900, 1.1);
+        const bp = this.filter('bandpass', 1400 + tone * 1600, 1.1);
         bp.connect(out);
         const bursts = [0, 0.012, 0.026, 0.04];
         bursts.forEach((off, i) => {
@@ -691,7 +723,7 @@ export class SynthGraph {
         osc.setPeriodicWave(this.pulseWave(width));
         osc.frequency.setValueAtTime(freq, t);
         const g = this.ctx.createGain();
-        const peak = 0.2 * p('level') ** 2 * note.vel;
+        const peak = 0.6 * p('level') * note.vel;
         applyEnv(g.gain, t, peak, 0.004, 0.035, 0.72, hold, 0.045);
         osc.connect(g); g.connect(out);
         osc.start(t); osc.stop(t + hold + 0.14);
@@ -706,7 +738,7 @@ export class SynthGraph {
         osc.setPeriodicWave(this.tableWave('wave', table));
         osc.frequency.setValueAtTime(freq, t);
         const g = this.ctx.createGain();
-        const peak = 0.2 * p('level') ** 2 * note.vel;
+        const peak = 0.6 * p('level') * note.vel;
         applyEnv(g.gain, t, peak, 0.004, 0.05, 0.82, hold, 0.06);
         osc.connect(g); g.connect(out);
         osc.start(t); osc.stop(t + hold + 0.16);
@@ -715,22 +747,22 @@ export class SynthGraph {
     vNoise(node, out, note, t, stepSec) {
         const p = (n) => this.param(node, n);
         const ctx = this.ctx;
-        const mode = node.params?.mode || 'Snare';
+        const mode = p('mode') || 'Snare';
         const tone = clamp(p('tone'), 0, 1);
         const decay = clamp(p('decay'), 0.02, 2);
-        const amp = 0.5 * p('level') ** 2 * (note.vel ?? 0.9);
+        const amp = 0.55 * p('level') * (note.vel ?? 0.9);
         switch (mode) {
-            case 'Kick': this.dKick(out, t, amp * 1.5, 0.9 + tone * 0.35); break;
-            case 'Snare': this.dSnare(out, t, amp * 1.3, tone, 0.06 + decay * 0.55); break;
-            case 'Hat': this.dHat(out, t, amp * 1.5, decay > 0.35); break;
-            case 'Clap': this.dClap(out, t, amp * 1.25, tone); break;
+            case 'Kick': this.dKick(out, t, amp * 1.35, 0.9 + tone * 0.35); break;
+            case 'Snare': this.dSnare(out, t, amp * 1.15, tone, 0.06 + decay * 0.55); break;
+            case 'Hat': this.dHat(out, t, amp * 1.3, decay > 0.35); break;
+            case 'Clap': this.dClap(out, t, amp * 2.3, tone); break;
             case 'Metal': {
-                const base = 190 + tone * 180;
+                const base = 420 + tone * 260;
                 const ratios = [1, 1.414, 1.732, 2.236, 2.646, 3.317];
-                const bp = this.filter('bandpass', 2600, 1.2);
+                const bp = this.filter('bandpass', 4600 + tone * 1600, 1.4);
                 const g = ctx.createGain();
                 const dec = 0.08 + decay;
-                applyEnv(g.gain, t, amp * 0.34, 0.002, dec, 0.1, 0.02, 0.08);
+                applyEnv(g.gain, t, amp * 1.1, 0.002, dec, 0.1, 0.02, 0.08);
                 for (const r of ratios) {
                     const o = this.osc('square', base * r, t, t + dec + 0.16);
                     o.connect(bp);
@@ -743,7 +775,7 @@ export class SynthGraph {
                 const n = this.noise(t, t + hold + 0.4);
                 const hp = this.filter('highpass', 3500 + tone * 3500, 0.7);
                 const g = ctx.createGain();
-                applyEnv(g.gain, t, amp * 0.4, 0.01, 0.2 + decay * 0.4, 0.25, hold, 0.2);
+                applyEnv(g.gain, t, amp * 0.6, 0.01, 0.2 + decay * 0.4, 0.25, hold, 0.2);
                 n.connect(hp); hp.connect(g); g.connect(out);
                 break;
             }
@@ -753,7 +785,7 @@ export class SynthGraph {
                 o.frequency.exponentialRampToValueAtTime(70, t + 0.04 + decay * 0.18);
                 const g = ctx.createGain();
                 const dec = 0.05 + decay * 0.4;
-                applyEnv(g.gain, t, amp * 0.36, 0.002, dec, 0.05, 0.01, 0.05);
+                applyEnv(g.gain, t, amp * 0.8, 0.002, dec, 0.05, 0.01, 0.05);
                 o.connect(g); g.connect(out); o.start(t); o.stop(t + dec + 0.12);
                 break;
             }
@@ -766,7 +798,7 @@ export class SynthGraph {
                 const lg = ctx.createGain(); lg.gain.value = base * 0.28;
                 lfo.connect(lg); lg.connect(o.frequency);
                 const g = ctx.createGain();
-                applyEnv(g.gain, t, amp * 0.32, 0.03, 0.08, 0.75, hold, 0.18);
+                applyEnv(g.gain, t, amp * 0.65, 0.03, 0.08, 0.75, hold, 0.18);
                 o.connect(g); g.connect(out);
                 o.start(t); o.stop(t + hold + 0.3); lfo.start(t); lfo.stop(t + hold + 0.3);
                 break;
@@ -774,11 +806,11 @@ export class SynthGraph {
             case 'Wind': {
                 const hold = Math.max(0.2, decay);
                 const n = this.noise(t, t + hold + 0.6);
-                const bp = this.filter('bandpass', 380 + tone * 900, 1.6);
+                const bp = this.filter('bandpass', 380 + tone * 900, 1.4);
                 const lfo = this.osc('sine', 0.7, t, t + hold + 0.6);
                 const lg = this.gain(180); lfo.connect(lg); lg.connect(bp.frequency);
                 const g = ctx.createGain();
-                applyEnv(g.gain, t, amp * 0.5, 0.15, 0.2, 0.8, hold, 0.35);
+                applyEnv(g.gain, t, amp * 0.75, 0.15, 0.2, 0.8, hold, 0.35);
                 n.connect(bp); bp.connect(g); g.connect(out);
                 break;
             }
@@ -787,7 +819,7 @@ export class SynthGraph {
                 const n = this.noise(t, t + hold + 0.6);
                 const lp = this.filter('lowpass', 90 + tone * 160, 0.9);
                 const g = ctx.createGain();
-                applyEnv(g.gain, t, amp * 1.15, 0.03, 0.25 + decay * 0.4, 0.7, hold, 0.4);
+                applyEnv(g.gain, t, amp * 0.95, 0.03, 0.25 + decay * 0.4, 0.7, hold, 0.4);
                 n.connect(lp); lp.connect(g); g.connect(out);
                 break;
             }
@@ -798,7 +830,7 @@ export class SynthGraph {
                 const n = this.noise(t, t + hold + 0.2);
                 const bp = this.filter('bandpass', 2200 + tone * 2800, 0.9);
                 const g = ctx.createGain();
-                applyEnv(g.gain, t, amp * 0.4, 0.002, 0.08 + decay * 0.3, 0.2, hold * 0.5, 0.08);
+                applyEnv(g.gain, t, amp * 0.8, 0.002, 0.08 + decay * 0.3, 0.2, hold * 0.5, 0.08);
                 n.connect(bp); bp.connect(g); g.connect(out);
                 break;
             }
@@ -819,10 +851,10 @@ export class SynthGraph {
     vBass(node, out, note, t, stepSec) {
         const p = (n) => this.param(node, n);
         const ctx = this.ctx;
-        const mode = node.params?.mode || 'Reese';
+        const mode = p('mode') || 'Reese';
         const freq = midiToFreq(note.midi - 12 + p('pitch'));
         const hold = Math.max(0.05, note.len * stepSec);
-        const amp = 0.36 * p('level') ** 2 * note.vel;
+        const amp = 0.6 * p('level') * note.vel;
         const cutoff = clamp(p('cutoff'), 0, 1), det = clamp(p('det'), 0, 1), tone = clamp(p('tone'), 0, 1), glide = clamp(p('glide'), 0, 1);
         const g = ctx.createGain();
 
@@ -837,7 +869,7 @@ export class SynthGraph {
             }
             case 'Reese': {
                 const end = applyEnv(g.gain, t, amp, 0.01, 0.18, 0.82, hold, 0.12);
-                const lp = this.filter('lowpass', 70 * Math.pow(2, cutoff * 6.2), 2.4);
+                const lp = this.filter('lowpass', 80 * Math.pow(2, cutoff * 5.6), 1.8);
                 lp.connect(g);
                 for (const sign of [-1, 1]) {
                     const o = ctx.createOscillator(); o.type = 'sawtooth';
@@ -847,24 +879,24 @@ export class SynthGraph {
                 }
                 const sub = ctx.createOscillator(); sub.type = 'sine';
                 this.glideTo(node, node.id + ':sub', sub, freq, t, glide);
-                const sg = this.gain(0.55); sub.connect(sg); sg.connect(g); sub.start(t); sub.stop(end + 0.05);
+                const sg = this.gain(0.42); sub.connect(sg); sg.connect(g); sub.start(t); sub.stop(end + 0.05);
                 finish(); break;
             }
             case '808': {
                 const dec = 0.3 + (1 - tone) * 0.25 + hold * 0.5;
-                const end = applyEnv(g.gain, t, amp * 1.05, 0.004, dec, 0.02, hold * 0.4, 0.25);
+                const end = applyEnv(g.gain, t, amp * 1.0, 0.004, dec, 0.02, hold * 0.4, 0.25);
                 const o = ctx.createOscillator(); o.type = 'sine';
                 o.frequency.setValueAtTime(freq * 1.65, t);
                 o.frequency.exponentialRampToValueAtTime(freq, t + 0.055);
-                const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.6 + tone * 2);
+                const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.3 + tone * 1.4);
                 o.connect(shaper); shaper.connect(g); o.start(t); o.stop(Math.max(end, t + 0.35) + 0.05);
                 finish(); break;
             }
             case 'Acid': {
                 const end = applyEnv(g.gain, t, amp, 0.005, 0.16, 0.55, hold, 0.08);
-                const lp = this.filter('lowpass', 200, 14);
-                const base = 90 * Math.pow(2, cutoff * 5.2);
-                const peak = Math.min(10000, base * (2 + tone * 7));
+                const lp = this.filter('lowpass', 200, 6.5);
+                const base = 95 * Math.pow(2, cutoff * 5.0);
+                const peak = Math.min(6500, base * (1.4 + tone * 4.2));
                 lp.frequency.setValueAtTime(peak, t);
                 lp.frequency.exponentialRampToValueAtTime(Math.max(60, base * 0.55), t + 0.06 + (1 - tone) * 0.15);
                 lp.connect(g);
@@ -875,7 +907,7 @@ export class SynthGraph {
             }
             case 'Hoover': {
                 const end = applyEnv(g.gain, t, amp * 0.9, 0.015, 0.24, 0.72, hold, 0.1);
-                const lp = this.filter('lowpass', 120 * Math.pow(2, cutoff * 5.4), 3);
+                const lp = this.filter('lowpass', 120 * Math.pow(2, cutoff * 5.2), 1.6);
                 lp.connect(g);
                 [-1, 0, 1].forEach((k, i) => {
                     const o = ctx.createOscillator(); o.type = i === 1 ? 'sawtooth' : 'sawtooth';
@@ -901,11 +933,11 @@ export class SynthGraph {
             }
             case 'Growl': {
                 const end = applyEnv(g.gain, t, amp * 0.95, 0.01, 0.18, 0.74, hold, 0.1);
-                const base = 140 * Math.pow(2, cutoff * 4.6);
-                const lp = this.filter('lowpass', base, 5.5);
+                const base = 140 * Math.pow(2, cutoff * 4.2);
+                const lp = this.filter('lowpass', base, 2.8);
                 const lfo = ctx.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 11 + tone * 14;
-                const lg = this.gain(base * 0.75); lfo.connect(lg); lg.connect(lp.frequency);
-                const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(2.2 + tone * 3.4);
+                const lg = this.gain(base * 0.55); lfo.connect(lg); lg.connect(lp.frequency);
+                const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.4 + tone * 2.0);
                 lp.connect(shaper); shaper.connect(g);
                 for (const d of [-1, 1]) {
                     const o = ctx.createOscillator(); o.type = 'sawtooth';
@@ -926,7 +958,7 @@ export class SynthGraph {
                 o.connect(lp); o.start(t); o.stop(end + 0.05);
                 const sub = ctx.createOscillator(); sub.type = 'sine';
                 this.glideTo(node, node.id + ':sub', sub, freq / 2, t, glide);
-                const sg = this.gain(0.5); sub.connect(sg); sg.connect(g); sub.start(t); sub.stop(end + 0.05);
+                const sg = this.gain(0.38); sub.connect(sg); sg.connect(g); sub.start(t); sub.stop(end + 0.05);
                 finish(); break;
             }
         }
@@ -934,17 +966,18 @@ export class SynthGraph {
 
     vBreak(node, out, note, t, stepSec) {
         const p = (n) => this.param(node, n);
-        const slices = node.data?.slices || [];
+        const data = patternOf(node, this.curPat) || node.data || {};
+        const slices = data.slices || [];
         const stepIdx = note.slice ?? 0;
         const slice = clamp(Math.round(slices[stepIdx % slices.length] ?? 0), 0, 15);
         const speed = p('speed');
         const pitch = Math.pow(2, (p('pitch') + (stepIdx % 4 === 3 ? 2 : 0)) / 12) * speed;
-        const amp = 0.9 * p('level') ** 2 * (note.vel ?? 0.9);
+        const amp = 0.68 * p('level') * (note.vel ?? 0.9);
         const map = ['K', 'S', 'H', 'KH', 'S', 'K', 'H', 'Sg', 'K', 'S', 'H', 'KS', 'Sg', 'H', 'K', 'SH'];
         const kind = map[slice % 16];
         if (kind.includes('K')) this.dKick(out, t, amp * 1.05, pitch);
-        if (kind.includes('S')) this.dSnare(out, t, amp * (kind === 'Sg' ? 0.55 : 0.95), 0.55, 0.15 / pitch);
-        if (kind.includes('H')) this.dHat(out, t, amp * 0.95, slice === 6 || slice === 13);
+        if (kind.includes('S')) this.dSnare(out, t, amp * (kind === 'Sg' ? 0.5 : 0.85), 0.55, 0.15 / pitch);
+        if (kind.includes('H')) this.dHat(out, t, amp * 0.32, slice === 6 || slice === 13);
     }
 
     vWind(node, out, note, t, stepSec) {
@@ -955,10 +988,10 @@ export class SynthGraph {
         const attack = clamp(p('attack'), 0.01, 2), release = clamp(p('release'), 0.01, 4);
         const hold = Math.max(0.12, note.len * stepSec);
         const end = t + hold + release + 0.1;
-        const amp = 0.55 * clamp(p('level'), 0, 1) * (note.vel ?? 0.85);
+        const amp = 0.75 * clamp(p('level'), 0, 1) * (note.vel ?? 0.85);
         const baseFreq = (300 + tone * 900 + pucker * 650) * Math.pow(2, pitch / 12) * Math.pow(2, ((note.midi - 60) / 12) * 0.5);
         const n = this.noise(t, end + 0.1);
-        const bp = this.filter('bandpass', baseFreq, 1.2 + pucker * 3.5);
+        const bp = this.filter('bandpass', baseFreq, 1.0 + pucker * 2.2);
         const g = ctx.createGain();
         applyEnv(g.gain, t, amp, attack, 0.15, 0.8, hold, release);
         // gusts wobble loudness and brightness
@@ -971,9 +1004,9 @@ export class SynthGraph {
         if (pucker > 0.5) {
             // whistle two octaves above the air
             const n2 = this.noise(t, end + 0.05);
-            const bp2 = this.filter('bandpass', baseFreq * 4 * (0.9 + (pucker - 0.5) * 0.5), 14);
+            const bp2 = this.filter('bandpass', baseFreq * 4 * (0.9 + (pucker - 0.5) * 0.5), 8);
             const g2 = ctx.createGain();
-            applyEnv(g2.gain, t, amp * 0.16 * (pucker - 0.5) * 2, attack + 0.02, 0.1, 0.7, hold, release);
+            applyEnv(g2.gain, t, amp * 0.12 * (pucker - 0.5) * 2, attack + 0.02, 0.1, 0.7, hold, release);
             n2.connect(bp2); bp2.connect(g2); g2.connect(out);
         }
     }
@@ -983,13 +1016,13 @@ export class SynthGraph {
         const ctx = this.ctx;
         const freq = midiToFreq(note.midi);
         const hold = Math.max(0.06, note.len * stepSec);
-        const amp = 0.3 * p('level') ** 2 * (note.vel ?? 0.85);
+        const amp = 0.6 * p('level') * (note.vel ?? 0.85);
         const g = ctx.createGain();
         g.connect(out);
         if (node.type === 'flute') {
             const tone = clamp(p('tone'), 0, 1), breath = clamp(p('breath'), 0, 1);
             const end = applyEnv(g.gain, t, amp, 0.06, 0.12, 0.85, hold, 0.18);
-            const lp = this.filter('lowpass', 1200 + tone * 3800, 1.2);
+            const lp = this.filter('lowpass', 1100 + tone * 3200, 1.0);
             lp.connect(g);
             const o1 = ctx.createOscillator(); o1.type = 'triangle';
             const o2 = ctx.createOscillator(); o2.type = 'sine';
@@ -1000,16 +1033,16 @@ export class SynthGraph {
                 vib.start(t); vib.stop(end + 0.05);
                 o.connect(lp); o.start(t); o.stop(end + 0.05);
             }
-            const ng = this.gain(breath * 0.9);
+            const ng = this.gain(breath * 0.6);
             const n = this.noise(t, end + 0.05);
-            const nbp = this.filter('bandpass', freq * 2, 1.4);
+            const nbp = this.filter('bandpass', freq * 2, 1.2);
             n.connect(nbp); nbp.connect(ng); ng.connect(g);
         } else if (node.type === 'kazoo') {
             const buzz = clamp(p('buzz'), 0, 1), tone = clamp(p('tone'), 0, 1);
             const end = applyEnv(g.gain, t, amp * 0.85, 0.02, 0.06, 0.86, hold, 0.08);
-            const bp = this.filter('bandpass', 800 + tone * 1400, 1.1);
-            const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(2.5 + buzz * 6);
-            const lp = this.filter('lowpass', 2800 + buzz * 2400, 0.8);
+            const bp = this.filter('bandpass', 800 + tone * 1400, 0.9);
+            const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.8 + buzz * 3.2);
+            const lp = this.filter('lowpass', 2600 + buzz * 1800, 0.8);
             bp.connect(shaper); shaper.connect(lp); lp.connect(g);
             const o1 = ctx.createOscillator(); o1.type = 'sawtooth'; o1.frequency.setValueAtTime(freq, t);
             const o2 = ctx.createOscillator(); o2.type = 'square'; o2.frequency.setValueAtTime(freq * 2.005, t);
@@ -1019,8 +1052,8 @@ export class SynthGraph {
         } else {
             const cup = clamp(p('cup'), 0, 1), reed = clamp(p('reed'), 0, 1);
             const end = applyEnv(g.gain, t, amp, 0.03, 0.08, 0.86, hold, 0.1);
-            const bp = this.filter('bandpass', 420 + cup * 1300, 1.5 + cup * 3);
-            const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.2 + reed * 2.6);
+            const bp = this.filter('bandpass', 380 + cup * 1100, 1.1 + cup * 1.8);
+            const shaper = ctx.createWaveShaper(); shaper.curve = tanhCurve(1.1 + reed * 1.8);
             const hp = this.filter('highpass', 260, 0.7);
             bp.connect(shaper); shaper.connect(hp); hp.connect(g);
             for (const d of [-1, 1]) {
@@ -1043,14 +1076,14 @@ export class SynthGraph {
         const opens = clamp(p('opens'), 0, 1), glide = clamp(p('glide'), 0, 1);
         const a = clamp(p('attack'), 0.001, 2), d = clamp(p('decay'), 0.01, 4), s = clamp(p('sustain'), 0, 1), r = clamp(p('release'), 0.01, 4);
         const hold = Math.max(0.03, note.len * stepSec);
-        const amp = 0.2 * p('level') ** 2 * note.vel;
+        const amp = 0.6 * p('level') * note.vel;
         const g = ctx.createGain();
         g.connect(out);
         const end = applyEnv(g.gain, t, amp, a, d, Math.max(0.001, s * 0.85), hold, r);
 
-        const base = (70 + cutoff * 4200) * (0.55 + freq / 1400);
-        const peakFreq = Math.min(16000, base * Math.pow(2, opens * 4.6));
-        const lp = this.filter('lowpass', base, 0.6 + peak * 15);
+        const base = (90 + cutoff * 4000) * (0.6 + freq / 1400);
+        const peakFreq = Math.min(12000, base * Math.pow(2, opens * 3.6));
+        const lp = this.filter('lowpass', base, 0.75 + peak * 4.2);
         lp.frequency.setValueAtTime(Math.min(17000, base + peakFreq * 0.45), t);
         lp.frequency.linearRampToValueAtTime(peakFreq, t + Math.max(0.002, a * 0.6));
         lp.frequency.exponentialRampToValueAtTime(base, t + Math.max(0.01, a + d));
@@ -1075,23 +1108,22 @@ export class SynthGraph {
     vPad(node, out, note, t, stepSec) {
         const p = (n) => this.param(node, n);
         const ctx = this.ctx;
-        const mode = node.params?.mode || 'WARM';
+        const mode = p('mode') || 'WARM';
         const freq = midiToFreq(note.midi + p('pitch'));
         const bright = clamp(p('bright'), 0, 1), spread = clamp(p('spread'), 0, 1), motion = clamp(p('motion'), 0, 1);
         const shimmer = clamp(p('shimmer'), 0, 1);
         const attack = clamp(p('attack'), 0.01, 5), release = clamp(p('release'), 0.01, 8);
         const hold = Math.max(0.1, note.len * stepSec);
         const level = clamp(p('level'), 0, 1);
-        const amp = 0.085 * level * level * note.vel + 0.02 * level * note.vel;
+        const amp = (0.13 * level + 0.03) * note.vel;
 
         const g = ctx.createGain();
         g.connect(out);
         const totalHold = Math.max(hold, attack + 0.05);
         const end = applyEnv(g.gain, t, amp, attack, 0.4, 0.85, totalHold, release);
 
-        const cutoff = mode === 'GLASS' ? 3200 + bright * 5000 : mode === 'CHOIR' ? 1100 + bright * 2200 : 800 + bright * 2600;
-        const lp = this.filter('lowpass', cutoff, mode === 'WARM' ? 0.8 : 1.2);
-        g.gain.setValueAtTime(amp, t + attack);
+        const cutoff = mode === 'GLASS' ? 2800 + bright * 4200 : mode === 'CHOIR' ? 1000 + bright * 1900 : 750 + bright * 2200;
+        const lp = this.filter('lowpass', cutoff, mode === 'WARM' ? 0.8 : 1.0);
         lp.frequency.setValueAtTime(cutoff * 0.45, t);
         lp.frequency.linearRampToValueAtTime(cutoff, t + attack + 0.3);
         lp.connect(g);
@@ -1110,21 +1142,22 @@ export class SynthGraph {
             const lg = this.gain((4 + motion * 7) * (i % 2 ? 1 : -1));
             lfo.connect(lg); lg.connect(o.detune);
             let tail = o;
+            const og = this.gain(0.34);
             if (ctx.createStereoPanner) {
                 const pan = ctx.createStereoPanner(); pan.pan.value = clamp(s * 0.75 * (0.3 + spread), -1, 1);
                 o.connect(pan); tail = pan;
             }
-            tail.connect(lp);
+            tail.connect(og); og.connect(lp);
             o.start(t); o.stop(end + 0.1);
         });
 
         if (mode === 'CHOIR') {
             // two drifting formant peaks (ah and oo)
-            for (const [f, q] of [[650, 5], [1080, 6]]) {
+            for (const [f, q] of [[650, 3.5], [1080, 4.5]]) {
                 const fm = this.filter('peaking', f, q);
-                fm.gain.value = 7 + bright * 6;
+                fm.gain.value = 3.5 + bright * 3;
                 const dl = ctx.createOscillator(); dl.frequency.value = 0.11 + motion * 0.2;
-                const dg = this.gain(55 + motion * 60); dl.connect(dg); dg.connect(fm.frequency);
+                const dg = this.gain(45 + motion * 45); dl.connect(dg); dg.connect(fm.frequency);
                 lp.connect(fm); fm.connect(g);
                 dl.start(t); dl.stop(end + 0.1);
             }
@@ -1134,7 +1167,7 @@ export class SynthGraph {
             [[2, 0.24], [3, 0.16]].forEach(([mult, lvl]) => {
                 const o = ctx.createOscillator(); o.type = 'sine';
                 o.frequency.setValueAtTime(freq * mult * 1.002, t);
-                const sg = this.gain(shimmer * lvl * 0.55);
+                const sg = this.gain(shimmer * lvl * 0.32);
                 const lfoS = ctx.createOscillator(); lfoS.frequency.value = 0.13 + motion * 0.1;
                 const lgS = this.gain(shimmer * lvl * 0.3); lfoS.connect(lgS); lgS.connect(sg.gain);
                 o.connect(sg); sg.connect(g);
@@ -1156,8 +1189,8 @@ export class SynthGraph {
             o.connect(g); g.connect(out);
             o.start(t + off); o.stop(t + off + 0.2);
         };
-        beat(0, 0.22);
-        beat(0.13, 0.13);
+        beat(0, 0.2);
+        beat(0.13, 0.12);
     }
 }
 
@@ -1235,13 +1268,24 @@ export function scheduleStep(graph, song, secIdx, step16, time, stepDurSec, glob
     }
     graph.setMods(mods);
 
+    // Effect knobs that have a modulator cabled in are refreshed at each step.
+    const modFx = new Set();
+    for (const w of patch.wires) {
+        if (!w.port || !w.port.startsWith('p:')) continue;
+        const tgt = patch.nodes.find(n => n.id === w.to);
+        if (tgt && BLOCKS[tgt.type]?.category === 'effect') modFx.add(w.to);
+    }
+    if (modFx.size && typeof graph.updateFxParams === 'function') graph.updateFxParams(false, time, modFx);
+
     // Fills and sweeps belong to Song mode; Loop mode skips them.
     const songMode = !!graph.songMode;
     const secCtx = { ...sec, fill: songMode && !!sec.fill, _key: song.key };
+    graph.curPat = sec.pat || 'A';
     for (const gen of patch.nodes) {
         const def = BLOCKS[gen.type];
         if (!def || def.category !== 'generator') continue;
         if (sec.off.includes(gen.id)) continue;
+        if (graph.audibleGens && !graph.audibleGens.has(gen.id)) continue;
         let notes;
         if (def.blown) {
             const up = upstreamNoteSources(patch, gen.id);
@@ -1254,7 +1298,10 @@ export function scheduleStep(graph, song, secIdx, step16, time, stepDurSec, glob
         } else {
             notes = genNotesAt(patch, gen, secCtx, step16);
         }
-        if (notes.length) graph.trigger(gen.id, notes, time, stepDurSec);
+        for (const note of notes) {
+            const off = isFiniteNum(note.offset) ? note.offset : 0;
+            graph.trigger(gen.id, [note], time + off * stepDurSec, stepDurSec);
+        }
     }
     // the heart beats on its own
     for (const m of modNodes) {
